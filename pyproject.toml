@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfyui-gamedev"
+description = "ComfyUI custom nodes for depth-to-layers processing and grid slicing. For Game Development use cases."
+version = "0.1.0"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.6.0",
+  "numpy",
+  "pillow",
+]
+
+[project.urls]
+Homepage = "https://github.com/ecalot/ComfyUI-GameDev"
+Repository = "https://github.com/ecalot/ComfyUI-GameDev"
+# Used by Comfy Registry: https://comfyregistry.org
+
+[tool.comfy]
+PublisherId = "ecalot"
+DisplayName = "ComfyUI-GameDev"
+Icon = "https://raw.githubusercontent.com/ecalot/ComfyUI-GameDev/main/assets/comfyui-gamedev-icon.png"
