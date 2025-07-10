@@ -1,0 +1,631 @@
+/**
+ * ComfyUI frontend extension for the `resize and dither` node.
+ *
+ * Responsibilities:
+ * - Render before/after previews directly inside the node.
+ * - Provide clickable controls for dither mode and output sizing.
+ * - Compute local preview with the same nearest + dither logic as backend.
+ *
+ * Event contract:
+ * - Receives initial state from `game_dev.resize_dither.initialise`.
+ */
+import { app } from "/scripts/app.js";
+import { api } from "/scripts/api.js";
+
+const NODE_BASE_WIDTH = 280;
+const NODE_HEADER_HEIGHT = 28;
+const NODE_PANEL_HEIGHT = 130;
+const NODE_PADDING = 6;
+const PREVIEW_GAP = 6;
+const BUTTON_GAP = 6;
+const BUTTON_ROW_HEIGHT = 24;
+const MAX_DIMENSION = 8192;
+
+const TEXT_COLOR_DEFAULT = "#e6e6e6";
+const BG_PANEL_COLOR = "#2d2d2d";
+const BG_CONTROL_COLOR = "#2a2a2a";
+const BUTTON_BG_COLOR = "#3d3d3d";
+const BUTTON_ACTIVE_BG_COLOR = "#8e5321";
+const BUTTON_BORDER_COLOR = "#9a9a9a";
+const PREVIEW_PLACEHOLDER_TEXT_COLOR = "#ebebeb";
+
+const DITHER_MODES = ["positional", "floyd"];
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const toInt = (value, fallback = 0) => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) ? n : fallback;
+};
+const drawStyledText = (ctx, text, x, y, style) => {
+  Object.assign(ctx, {
+    fillStyle: TEXT_COLOR_DEFAULT,
+    font: "13px Arial",
+    textAlign: "center",
+    textBaseline: "middle",
+    ...style,
+  });
+  ctx.fillText(text, x, y);
+};
+const isPointInRect = (x, y, rect) =>
+  !!rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+
+app.registerExtension({
+  name: "resize and dither",
+
+  nodeCreated(node) {
+    if (node.comfyClass !== "resize and dither") {
+      return;
+    }
+
+    Object.assign(node, {
+      size: [NODE_BASE_WIDTH, 330],
+      _configure: node.configure,
+      _serialize: node.serialize,
+      originalImage: null,
+      imagePreview: null,
+      sourcePixelData: null,
+      sourcePixelWidth: 0,
+      sourcePixelHeight: 0,
+      localPreviewCanvas: null,
+      localPreviewCtx: null,
+      hasUserResizedNode: false,
+      controlLayout: null,
+
+      findWidget: function (name) {
+        return this.widgets?.find((w) => w.name === name);
+      },
+
+      getIntWidgetValue: function (name, fallback) {
+        const widget = this.findWidget(name);
+        return clamp(toInt(widget?.value, fallback), 1, MAX_DIMENSION);
+      },
+
+      getModeValue: function () {
+        const widget = this.findWidget("dither_mode");
+        const mode = String(widget?.value || "positional");
+        return DITHER_MODES.includes(mode) ? mode : "positional";
+      },
+
+      setWidgetValue: function (name, value) {
+        const widget = this.findWidget(name);
+        if (!widget) return;
+
+        widget.value = value;
+        if (typeof widget.callback === "function") {
+          widget.callback(value, app.canvas, this);
+        }
+      },
+
+      hideControlWidgets: function () {
+        ["width", "height", "dither_mode"].forEach((name) => {
+          const widget = this.findWidget(name);
+          if (widget) {
+            widget.type = "hidden";
+          }
+        });
+      },
+
+      getPreviewPanelArea: function () {
+        if (!this.size) return null;
+        const mainAreaHeight = this.size[1] - NODE_PANEL_HEIGHT;
+        if (mainAreaHeight < 20) return null;
+
+        const area = {
+          x: NODE_PADDING,
+          y: NODE_HEADER_HEIGHT + NODE_PADDING,
+          width: this.size[0] - NODE_PADDING * 2,
+          height: mainAreaHeight,
+        };
+
+        if (area.width < 1 || area.height < 1) {
+          return null;
+        }
+        return area;
+      },
+
+      getTopPreviewArea: function () {
+        const previewArea = this.getPreviewPanelArea();
+        if (!previewArea) return null;
+
+        const halfHeight = Math.max(1, Math.floor((previewArea.height - PREVIEW_GAP) / 2));
+        return {
+          x: previewArea.x,
+          y: previewArea.y,
+          width: previewArea.width,
+          height: halfHeight,
+        };
+      },
+
+      getBottomPreviewArea: function () {
+        const previewArea = this.getPreviewPanelArea();
+        const topArea = this.getTopPreviewArea();
+        if (!previewArea || !topArea) return null;
+
+        const bottomY = topArea.y + topArea.height + PREVIEW_GAP;
+        return {
+          x: previewArea.x,
+          y: bottomY,
+          width: previewArea.width,
+          height: Math.max(1, previewArea.y + previewArea.height - bottomY),
+        };
+      },
+
+      getControlsArea: function () {
+        const previewArea = this.getPreviewPanelArea();
+        if (!previewArea) return null;
+
+        const y = previewArea.y + previewArea.height + NODE_PADDING;
+        const area = {
+          x: NODE_PADDING,
+          y,
+          width: this.size[0] - NODE_PADDING * 2,
+          height: this.size[1] - y - NODE_PADDING,
+        };
+
+        if (area.height < 30) return null;
+        return area;
+      },
+
+      buildButtonRow: function (area, y, labels, ids) {
+        const width = (area.width - BUTTON_GAP * (labels.length - 1)) / labels.length;
+        return labels.map((label, i) => ({
+          id: ids[i],
+          label,
+          x: area.x + i * (width + BUTTON_GAP),
+          y,
+          width,
+          height: BUTTON_ROW_HEIGHT,
+        }));
+      },
+
+      updateControlLayout: function () {
+        const controlsArea = this.getControlsArea();
+        if (!controlsArea) {
+          this.controlLayout = null;
+          return;
+        }
+
+        const row1Y = controlsArea.y;
+        const row2Y = row1Y + BUTTON_ROW_HEIGHT + BUTTON_GAP;
+        const row3Y = row2Y + BUTTON_ROW_HEIGHT + BUTTON_GAP;
+
+        this.controlLayout = {
+          modeButtons: this.buildButtonRow(
+            controlsArea,
+            row1Y,
+            ["Positional", "Floyd"],
+            ["mode:positional", "mode:floyd"],
+          ),
+          scaleButtons: this.buildButtonRow(controlsArea, row2Y, ["1x", "2x", "4x"], ["scale:1", "scale:2", "scale:4"]),
+          adjustButtons: this.buildButtonRow(
+            controlsArea,
+            row3Y,
+            ["W-", "W+", "H-", "H+", "Reset"],
+            ["w:-16", "w:+16", "h:-16", "h:+16", "reset"],
+          ),
+        };
+      },
+
+      drawButton: function (ctx, button, isActive = false) {
+        ctx.save();
+        ctx.fillStyle = isActive ? BUTTON_ACTIVE_BG_COLOR : BUTTON_BG_COLOR;
+        ctx.fillRect(button.x, button.y, button.width, button.height);
+        ctx.strokeStyle = BUTTON_BORDER_COLOR;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(button.x + 0.5, button.y + 0.5, button.width - 1, button.height - 1);
+        drawStyledText(ctx, button.label, button.x + button.width / 2, button.y + button.height / 2, {
+          font: "12px Arial",
+        });
+        ctx.restore();
+      },
+
+      clearSourcePixelCache: function () {
+        this.sourcePixelData = null;
+        this.sourcePixelWidth = 0;
+        this.sourcePixelHeight = 0;
+        this.localPreviewCanvas = null;
+        this.localPreviewCtx = null;
+      },
+
+      buildSourcePixelCache: function () {
+        if (!this.originalImage) {
+          this.clearSourcePixelCache();
+          return;
+        }
+
+        const width = this.originalImage.naturalWidth || this.originalImage.width || 0;
+        const height = this.originalImage.naturalHeight || this.originalImage.height || 0;
+        if (width <= 0 || height <= 0) {
+          this.clearSourcePixelCache();
+          return;
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          this.clearSourcePixelCache();
+          return;
+        }
+
+        ctx.drawImage(this.originalImage, 0, 0, width, height);
+        this.sourcePixelData = ctx.getImageData(0, 0, width, height).data;
+        this.sourcePixelWidth = width;
+        this.sourcePixelHeight = height;
+      },
+
+      ensurePreviewCanvas: function (width, height) {
+        if (
+          !this.localPreviewCanvas ||
+          this.localPreviewCanvas.width !== width ||
+          this.localPreviewCanvas.height !== height
+        ) {
+          this.localPreviewCanvas = document.createElement("canvas");
+          this.localPreviewCanvas.width = width;
+          this.localPreviewCanvas.height = height;
+          this.localPreviewCtx = this.localPreviewCanvas.getContext("2d");
+        }
+
+        return this.localPreviewCtx ? this.localPreviewCanvas : null;
+      },
+
+      applyPositionalDither: function (gray, width, height) {
+        const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+        const out = new Uint8Array(gray.length);
+
+        for (let y = 0; y < height; y++) {
+          const rowOffset = y * width;
+          const bayerRow = (y & 3) * 4;
+          for (let x = 0; x < width; x++) {
+            const i = rowOffset + x;
+            const threshold = (bayer[bayerRow + (x & 3)] + 0.5) / 16.0;
+            out[i] = gray[i] >= threshold ? 255 : 0;
+          }
+        }
+
+        return out;
+      },
+
+      applyFloydDither: function (gray, width, height) {
+        const work = new Float32Array(gray);
+        const out = new Uint8Array(gray.length);
+
+        for (let y = 0; y < height; y++) {
+          const rowOffset = y * width;
+          for (let x = 0; x < width; x++) {
+            const i = rowOffset + x;
+            const oldPixel = work[i];
+            const newPixel = oldPixel >= 0.5 ? 1 : 0;
+            out[i] = newPixel ? 255 : 0;
+
+            const error = oldPixel - newPixel;
+            if (x + 1 < width) {
+              work[i + 1] += error * (7 / 16);
+            }
+            if (y + 1 < height) {
+              const down = i + width;
+              if (x > 0) {
+                work[down - 1] += error * (3 / 16);
+              }
+              work[down] += error * (5 / 16);
+              if (x + 1 < width) {
+                work[down + 1] += error * (1 / 16);
+              }
+            }
+          }
+        }
+
+        return out;
+      },
+
+      renderLocalPreview: function () {
+        if (!this.sourcePixelData || this.sourcePixelWidth <= 0 || this.sourcePixelHeight <= 0) {
+          return;
+        }
+
+        const width = this.getIntWidgetValue("width", this.sourcePixelWidth || 256);
+        const height = this.getIntWidgetValue("height", this.sourcePixelHeight || 256);
+        const mode = this.getModeValue();
+
+        const canvas = this.ensurePreviewCanvas(width, height);
+        if (!canvas || !this.localPreviewCtx) {
+          return;
+        }
+
+        const gray = new Float32Array(width * height);
+        const source = this.sourcePixelData;
+
+        for (let y = 0; y < height; y++) {
+          const srcY = Math.min(this.sourcePixelHeight - 1, Math.floor((y * this.sourcePixelHeight) / height));
+          const rowOffset = y * width;
+          for (let x = 0; x < width; x++) {
+            const srcX = Math.min(this.sourcePixelWidth - 1, Math.floor((x * this.sourcePixelWidth) / width));
+            const srcIndex = (srcY * this.sourcePixelWidth + srcX) * 4;
+            const r = source[srcIndex];
+            const g = source[srcIndex + 1];
+            const b = source[srcIndex + 2];
+            gray[rowOffset + x] = (r + g + b) / (3 * 255);
+          }
+        }
+
+        const dithered =
+          mode === "floyd"
+            ? this.applyFloydDither(gray, width, height)
+            : this.applyPositionalDither(gray, width, height);
+
+        const imageData = this.localPreviewCtx.createImageData(width, height);
+        const out = imageData.data;
+
+        for (let i = 0; i < dithered.length; i++) {
+          const v = dithered[i];
+          const offset = i * 4;
+          out[offset] = v;
+          out[offset + 1] = v;
+          out[offset + 2] = v;
+          out[offset + 3] = 255;
+        }
+
+        this.localPreviewCtx.putImageData(imageData, 0, 0);
+        this.imagePreview = this.localPreviewCanvas;
+      },
+
+      cacheSourceAssets: function () {
+        if (!this.originalImage) return;
+        this.buildSourcePixelCache();
+        this.renderLocalPreview();
+      },
+
+      updateBackend: function () {
+        const width = this.getIntWidgetValue("width", 256);
+        const height = this.getIntWidgetValue("height", 256);
+        this.setWidgetValue("width", width);
+        this.setWidgetValue("height", height);
+
+        this.renderLocalPreview();
+        this.setDirtyCanvas(true, true);
+      },
+
+      applyScalePreset: function (scale) {
+        const baseWidth = this.sourcePixelWidth > 0 ? this.sourcePixelWidth : this.getIntWidgetValue("width", 256);
+        const baseHeight = this.sourcePixelHeight > 0 ? this.sourcePixelHeight : this.getIntWidgetValue("height", 256);
+
+        this.setWidgetValue("width", clamp(Math.round(baseWidth * scale), 1, MAX_DIMENSION));
+        this.setWidgetValue("height", clamp(Math.round(baseHeight * scale), 1, MAX_DIMENSION));
+        this.updateBackend();
+      },
+
+      adjustDimension: function (axis, delta) {
+        const widgetName = axis === "w" ? "width" : "height";
+        const current = this.getIntWidgetValue(widgetName, 256);
+        this.setWidgetValue(widgetName, clamp(current + delta, 1, MAX_DIMENSION));
+        this.updateBackend();
+      },
+
+      setMode: function (mode) {
+        this.setWidgetValue("dither_mode", mode);
+        this.updateBackend();
+      },
+
+      onDrawForeground: function (ctx) {
+        if (this.flags?.collapsed) return;
+
+        const topPreviewArea = this.getTopPreviewArea();
+        const bottomPreviewArea = this.getBottomPreviewArea();
+        const controlsArea = this.getControlsArea();
+        if (!topPreviewArea || !bottomPreviewArea || !controlsArea) return;
+
+        this.updateControlLayout();
+
+        ctx.save();
+        ctx.fillStyle = BG_PANEL_COLOR;
+        ctx.fillRect(topPreviewArea.x, topPreviewArea.y, topPreviewArea.width, topPreviewArea.height);
+        ctx.fillRect(bottomPreviewArea.x, bottomPreviewArea.y, bottomPreviewArea.width, bottomPreviewArea.height);
+        ctx.restore();
+
+        if (this.originalImage) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(topPreviewArea.x, topPreviewArea.y, topPreviewArea.width, topPreviewArea.height);
+          ctx.clip();
+          ctx.drawImage(
+            this.originalImage,
+            topPreviewArea.x,
+            topPreviewArea.y,
+            topPreviewArea.width,
+            topPreviewArea.height,
+          );
+          ctx.restore();
+        } else {
+          drawStyledText(
+            ctx,
+            "Run the workflow first to load source preview",
+            topPreviewArea.x + topPreviewArea.width / 2,
+            topPreviewArea.y + topPreviewArea.height / 2,
+            { fillStyle: PREVIEW_PLACEHOLDER_TEXT_COLOR },
+          );
+        }
+
+        if (this.imagePreview) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(bottomPreviewArea.x, bottomPreviewArea.y, bottomPreviewArea.width, bottomPreviewArea.height);
+          ctx.clip();
+          ctx.drawImage(
+            this.imagePreview,
+            bottomPreviewArea.x,
+            bottomPreviewArea.y,
+            bottomPreviewArea.width,
+            bottomPreviewArea.height,
+          );
+          ctx.restore();
+        } else {
+          drawStyledText(
+            ctx,
+            "Processed preview appears here",
+            bottomPreviewArea.x + bottomPreviewArea.width / 2,
+            bottomPreviewArea.y + bottomPreviewArea.height / 2,
+            { fillStyle: PREVIEW_PLACEHOLDER_TEXT_COLOR },
+          );
+        }
+
+        drawStyledText(ctx, "Before", topPreviewArea.x + 34, topPreviewArea.y + 12, {
+          font: "bold 12px Arial",
+          fillStyle: "rgba(255,255,255,0.95)",
+        });
+        drawStyledText(ctx, "After", bottomPreviewArea.x + 28, bottomPreviewArea.y + 12, {
+          font: "bold 12px Arial",
+          fillStyle: "rgba(255,255,255,0.95)",
+        });
+
+        ctx.save();
+        ctx.fillStyle = BG_CONTROL_COLOR;
+        ctx.fillRect(controlsArea.x, controlsArea.y, controlsArea.width, controlsArea.height);
+        ctx.restore();
+
+        if (this.controlLayout) {
+          const mode = this.getModeValue();
+          this.controlLayout.modeButtons.forEach((button) => {
+            const isActive = button.id === `mode:${mode}`;
+            this.drawButton(ctx, button, isActive);
+          });
+
+          this.controlLayout.scaleButtons.forEach((button) => this.drawButton(ctx, button, false));
+          this.controlLayout.adjustButtons.forEach((button) => this.drawButton(ctx, button, false));
+        }
+
+        const width = this.getIntWidgetValue("width", 256);
+        const height = this.getIntWidgetValue("height", 256);
+        drawStyledText(
+          ctx,
+          `Output: ${width} x ${height}`,
+          controlsArea.x + controlsArea.width / 2,
+          controlsArea.y - 8,
+          {
+            font: "12px Arial",
+            fillStyle: "rgba(235,235,235,0.95)",
+          },
+        );
+      },
+
+      onMouseDown: function (event) {
+        if (event.button !== 0) return false;
+        if (!this.controlLayout) return false;
+
+        const localPos = app.canvas.convertEventToCanvasOffset(event);
+        const mouseX = localPos[0] - this.pos[0];
+        const mouseY = localPos[1] - this.pos[1];
+
+        const hit = (buttons) => buttons.find((button) => isPointInRect(mouseX, mouseY, button));
+
+        const modeButton = hit(this.controlLayout.modeButtons);
+        if (modeButton) {
+          const mode = modeButton.id.split(":")[1];
+          this.setMode(mode);
+          return true;
+        }
+
+        const scaleButton = hit(this.controlLayout.scaleButtons);
+        if (scaleButton) {
+          const scale = Number.parseFloat(scaleButton.id.split(":")[1]);
+          this.applyScalePreset(scale);
+          return true;
+        }
+
+        const adjustButton = hit(this.controlLayout.adjustButtons);
+        if (adjustButton) {
+          if (adjustButton.id === "reset") {
+            const width = this.sourcePixelWidth > 0 ? this.sourcePixelWidth : 256;
+            const height = this.sourcePixelHeight > 0 ? this.sourcePixelHeight : 256;
+            this.setWidgetValue("width", width);
+            this.setWidgetValue("height", height);
+            this.setWidgetValue("dither_mode", "positional");
+            this.updateBackend();
+            return true;
+          }
+
+          const [axis, deltaText] = adjustButton.id.split(":");
+          this.adjustDimension(axis, toInt(deltaText, 0));
+          return true;
+        }
+
+        return false;
+      },
+
+      onResize: function () {
+        this.hasUserResizedNode = true;
+      },
+
+      configure: function (data) {
+        this._configure(data);
+        this.hideControlWidgets();
+
+        if (data.hasUserResizedNode) {
+          this.hasUserResizedNode = data.hasUserResizedNode;
+        }
+      },
+
+      serialize: function () {
+        const data = this._serialize();
+        data.hasUserResizedNode = this.hasUserResizedNode;
+        return data;
+      },
+    });
+
+    node.hideControlWidgets();
+  },
+});
+
+api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
+  const node = app.graph.getNodeById(detail.node_id);
+  if (!node) {
+    return;
+  }
+
+  if (Number.isFinite(detail.width)) {
+    node.setWidgetValue("width", clamp(toInt(detail.width, 256), 1, MAX_DIMENSION));
+  }
+  if (Number.isFinite(detail.height)) {
+    node.setWidgetValue("height", clamp(toInt(detail.height, 256), 1, MAX_DIMENSION));
+  }
+  if (typeof detail.dither_mode === "string" && DITHER_MODES.includes(detail.dither_mode)) {
+    node.setWidgetValue("dither_mode", detail.dither_mode);
+  }
+
+  const onBeforeLoad = () => {
+    if (!node.hasUserResizedNode && node.originalImage) {
+      const aspectRatio = node.originalImage.naturalWidth / node.originalImage.naturalHeight;
+      node.size[0] = NODE_BASE_WIDTH;
+      const previewHeight = ((NODE_BASE_WIDTH - NODE_PADDING * 2) / (aspectRatio || 1)) * 2 + PREVIEW_GAP;
+      node.size[1] = Math.max(320, NODE_PANEL_HEIGHT + previewHeight);
+      node.hasUserResizedNode = true;
+    }
+    node.cacheSourceAssets();
+    node.updateBackend();
+  };
+
+  if (!detail.preview_before) {
+    node.originalImage = null;
+    node.imagePreview = null;
+    node.clearSourcePixelCache();
+    node.setDirtyCanvas(true, true);
+    return;
+  }
+
+  if (detail.preview_after) {
+    const afterImg = new Image();
+    afterImg.src = "data:image/png;base64," + detail.preview_after;
+    afterImg.onload = () => {
+      node.imagePreview = afterImg;
+      node.setDirtyCanvas(true, true);
+    };
+  }
+
+  const beforeImg = new Image();
+  beforeImg.src = "data:image/png;base64," + detail.preview_before;
+  beforeImg.onload = () => {
+    node.originalImage = beforeImg;
+    onBeforeLoad();
+  };
+  node.originalImage = beforeImg;
+});
