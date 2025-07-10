@@ -42,18 +42,18 @@ class ResizeDither:
     CATEGORY = "Game Development/Image Adjustments"
     DESCRIPTION = """
 Resize each image in a batch using nearest-neighbor, then apply
-binary dithering using either positional (ordered) Bayer dithering
+RGB dithering using either positional (ordered) Bayer dithering
 or Floyd-Steinberg error diffusion.
 """
 
     @classmethod
-    def _tensor_to_gray(cls, images):
-        """Convert image batch tensor [B,H,W,C] to grayscale [B,H,W]."""
+    def _tensor_to_rgb(cls, images):
+        """Convert image batch tensor [B,H,W,C] to quantized RGB [B,H,W,3]."""
         if images.ndim != 4:
             raise ValueError(f"Unsupported image shape: {tuple(images.shape)}")
 
         if images.shape[-1] == 1:
-            return (
+            mono = (
                 images[..., 0]
                 .to(torch.float32)
                 .mul(255.0)
@@ -61,22 +61,27 @@ or Floyd-Steinberg error diffusion.
                 .clamp(0.0, 255.0)
                 .div(255.0)
             )
+            return mono.unsqueeze(-1).repeat(1, 1, 1, 3)
 
         if images.shape[-1] >= 3:
-            rgb_u8 = (
-                images[..., :3].to(torch.float32).mul(255.0).round().clamp(0.0, 255.0)
+            return (
+                images[..., :3]
+                .to(torch.float32)
+                .mul(255.0)
+                .round()
+                .clamp(0.0, 255.0)
+                .div(255.0)
             )
-            return rgb_u8.mean(dim=-1).div(255.0)
 
         raise ValueError(f"Unsupported channel count: {images.shape[-1]}")
 
     @classmethod
-    def _resize_nearest(cls, gray_images, width, height):
-        """Resize grayscale batch [B,H,W] to [B,height,width] with nearest-neighbor."""
-        _, src_h, src_w = gray_images.shape
+    def _resize_nearest(cls, rgb_images, width, height):
+        """Resize RGB batch [B,H,W,3] to [B,height,width,3] with nearest-neighbor."""
+        _, src_h, src_w, _ = rgb_images.shape
         y_idx = (
             torch.div(
-                torch.arange(height, device=gray_images.device) * src_h,
+                torch.arange(height, device=rgb_images.device) * src_h,
                 height,
                 rounding_mode="floor",
             )
@@ -85,63 +90,58 @@ or Floyd-Steinberg error diffusion.
         )
         x_idx = (
             torch.div(
-                torch.arange(width, device=gray_images.device) * src_w,
+                torch.arange(width, device=rgb_images.device) * src_w,
                 width,
                 rounding_mode="floor",
             )
             .clamp(0, src_w - 1)
             .to(torch.int64)
         )
-        return gray_images.index_select(1, y_idx).index_select(2, x_idx)
+        return rgb_images.index_select(1, y_idx).index_select(2, x_idx)
 
     @classmethod
-    def _positional_dither(cls, gray_images):
-        """Apply ordered Bayer dithering to grayscale batch [B,H,W]."""
-        _, h, w = gray_images.shape
-        bayer = cls.BAYER_4X4.to(device=gray_images.device)
+    def _positional_dither(cls, rgb_images):
+        """Apply ordered Bayer dithering to RGB batch [B,H,W,3]."""
+        _, h, w, _ = rgb_images.shape
+        bayer = cls.BAYER_4X4.to(device=rgb_images.device)
 
         repeated = bayer.repeat((h + 3) // 4, (w + 3) // 4)[:h, :w]
         threshold_map = (repeated + 0.5) / 16.0
-        threshold_map = threshold_map.clamp(0.0, 1.0).unsqueeze(0)
+        threshold_map = threshold_map.clamp(0.0, 1.0).unsqueeze(0).unsqueeze(-1)
 
-        return (gray_images >= threshold_map).to(torch.float32)
+        return (rgb_images >= threshold_map).to(torch.float32)
 
     @classmethod
-    def _floyd_dither(cls, gray_images):
-        """Apply Floyd-Steinberg dithering to grayscale batch [B,H,W]."""
+    def _floyd_dither(cls, rgb_images):
+        """Apply Floyd-Steinberg dithering to RGB batch [B,H,W,3]."""
         threshold = 0.5
-        original_device = gray_images.device
+        original_device = rgb_images.device
 
-        working = gray_images.detach().to("cpu", dtype=torch.float32).numpy()
+        working = rgb_images.detach().to("cpu", dtype=torch.float32).numpy()
         output = np.zeros_like(working, dtype=np.float32)
 
         for bi in range(working.shape[0]):
             img = working[bi].copy()
             out = output[bi]
-            h, w = img.shape
+            h, w, _ = img.shape
 
             for y in range(h):
                 for x in range(w):
-                    old_pixel = img[y, x]
-                    new_pixel = 1.0 if old_pixel >= threshold else 0.0
+                    old_pixel = img[y, x, :]
+                    new_pixel = (old_pixel >= threshold).astype(np.float32)
                     out[y, x] = new_pixel
 
                     error = old_pixel - new_pixel
                     if x + 1 < w:
-                        img[y, x + 1] += error * (7.0 / 16.0)
+                        img[y, x + 1, :] += error * (7.0 / 16.0)
                     if y + 1 < h:
                         if x > 0:
-                            img[y + 1, x - 1] += error * (3.0 / 16.0)
-                        img[y + 1, x] += error * (5.0 / 16.0)
+                            img[y + 1, x - 1, :] += error * (3.0 / 16.0)
+                        img[y + 1, x, :] += error * (5.0 / 16.0)
                         if x + 1 < w:
-                            img[y + 1, x + 1] += error * (1.0 / 16.0)
+                            img[y + 1, x + 1, :] += error * (1.0 / 16.0)
 
         return torch.from_numpy(output).to(device=original_device, dtype=torch.float32)
-
-    @classmethod
-    def _to_rgb_tensor(cls, mono_images):
-        """Expand [B,H,W] monochrome batch to RGB [B,H,W,3]."""
-        return mono_images.unsqueeze(-1).repeat(1, 1, 1, 3)
 
     @classmethod
     def _tensor_to_png_base64(cls, image_tensor):
@@ -191,15 +191,15 @@ or Floyd-Steinberg error diffusion.
         width = int(width)
         height = int(height)
 
-        gray = self._tensor_to_gray(images)
-        resized = self._resize_nearest(gray, width, height)
+        rgb = self._tensor_to_rgb(images)
+        resized = self._resize_nearest(rgb, width, height)
 
         if dither_mode == "floyd":
             dithered = self._floyd_dither(resized)
         else:
             dithered = self._positional_dither(resized)
 
-        output = self._to_rgb_tensor(dithered)
+        output = dithered
 
         if node_id:
             self._send_initial_data(

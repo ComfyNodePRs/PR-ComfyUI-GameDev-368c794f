@@ -20,6 +20,8 @@ const PREVIEW_GAP = 6;
 const BUTTON_GAP = 6;
 const BUTTON_ROW_HEIGHT = 24;
 const MAX_DIMENSION = 8192;
+const NODE_WIDGET_ROW_HEIGHT = 24;
+const NODE_MIN_TOP_RESERVED = 74;
 
 const TEXT_COLOR_DEFAULT = "#e6e6e6";
 const BG_PANEL_COLOR = "#2d2d2d";
@@ -97,22 +99,34 @@ app.registerExtension({
       },
 
       hideControlWidgets: function () {
-        ["width", "height", "dither_mode"].forEach((name) => {
-          const widget = this.findWidget(name);
-          if (widget) {
-            widget.type = "hidden";
-          }
-        });
+        // Intentionally left visible: users can still tweak primitive inputs directly.
+      },
+
+      getTopReservedHeight: function () {
+        const slotHeight =
+          typeof LiteGraph !== "undefined" && Number.isFinite(LiteGraph.NODE_SLOT_HEIGHT)
+            ? LiteGraph.NODE_SLOT_HEIGHT
+            : 20;
+
+        const inputRows = Array.isArray(this.inputs) ? this.inputs.length : 0;
+        const visibleWidgets = Array.isArray(this.widgets)
+          ? this.widgets.filter((w) => w && w.type !== "hidden").length
+          : 0;
+
+        const inputHeight = inputRows > 0 ? inputRows * slotHeight + NODE_PADDING : 0;
+        const widgetHeight = visibleWidgets * NODE_WIDGET_ROW_HEIGHT;
+        return Math.max(NODE_MIN_TOP_RESERVED, inputHeight + widgetHeight);
       },
 
       getPreviewPanelArea: function () {
         if (!this.size) return null;
-        const mainAreaHeight = this.size[1] - NODE_PANEL_HEIGHT;
+        const topReserved = this.getTopReservedHeight();
+        const mainAreaHeight = this.size[1] - NODE_PANEL_HEIGHT - topReserved;
         if (mainAreaHeight < 20) return null;
 
         const area = {
           x: NODE_PADDING,
-          y: NODE_HEADER_HEIGHT + NODE_PADDING,
+          y: NODE_HEADER_HEIGHT + topReserved + NODE_PADDING,
           width: this.size[0] - NODE_PADDING * 2,
           height: mainAreaHeight,
         };
@@ -270,47 +284,53 @@ app.registerExtension({
         return this.localPreviewCtx ? this.localPreviewCanvas : null;
       },
 
-      applyPositionalDither: function (gray, width, height) {
+      applyPositionalDither: function (rgb, width, height) {
         const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-        const out = new Uint8Array(gray.length);
+        const out = new Uint8Array(rgb.length);
 
         for (let y = 0; y < height; y++) {
           const rowOffset = y * width;
           const bayerRow = (y & 3) * 4;
           for (let x = 0; x < width; x++) {
             const i = rowOffset + x;
+            const base = i * 3;
             const threshold = (bayer[bayerRow + (x & 3)] + 0.5) / 16.0;
-            out[i] = gray[i] >= threshold ? 255 : 0;
+            out[base] = rgb[base] >= threshold ? 255 : 0;
+            out[base + 1] = rgb[base + 1] >= threshold ? 255 : 0;
+            out[base + 2] = rgb[base + 2] >= threshold ? 255 : 0;
           }
         }
 
         return out;
       },
 
-      applyFloydDither: function (gray, width, height) {
-        const work = new Float32Array(gray);
-        const out = new Uint8Array(gray.length);
+      applyFloydDither: function (rgb, width, height) {
+        const work = new Float32Array(rgb);
+        const out = new Uint8Array(rgb.length);
+        const rowStride = width * 3;
 
         for (let y = 0; y < height; y++) {
           const rowOffset = y * width;
           for (let x = 0; x < width; x++) {
-            const i = rowOffset + x;
-            const oldPixel = work[i];
-            const newPixel = oldPixel >= 0.5 ? 1 : 0;
-            out[i] = newPixel ? 255 : 0;
+            const i = (rowOffset + x) * 3;
+            for (let c = 0; c < 3; c++) {
+              const oldPixel = work[i + c];
+              const newPixel = oldPixel >= 0.5 ? 1 : 0;
+              out[i + c] = newPixel ? 255 : 0;
 
-            const error = oldPixel - newPixel;
-            if (x + 1 < width) {
-              work[i + 1] += error * (7 / 16);
-            }
-            if (y + 1 < height) {
-              const down = i + width;
-              if (x > 0) {
-                work[down - 1] += error * (3 / 16);
-              }
-              work[down] += error * (5 / 16);
+              const error = oldPixel - newPixel;
               if (x + 1 < width) {
-                work[down + 1] += error * (1 / 16);
+                work[i + 3 + c] += error * (7 / 16);
+              }
+              if (y + 1 < height) {
+                const down = i + rowStride;
+                if (x > 0) {
+                  work[down - 3 + c] += error * (3 / 16);
+                }
+                work[down + c] += error * (5 / 16);
+                if (x + 1 < width) {
+                  work[down + 3 + c] += error * (1 / 16);
+                }
               }
             }
           }
@@ -333,7 +353,7 @@ app.registerExtension({
           return;
         }
 
-        const gray = new Float32Array(width * height);
+        const rgb = new Float32Array(width * height * 3);
         const source = this.sourcePixelData;
 
         for (let y = 0; y < height; y++) {
@@ -342,27 +362,26 @@ app.registerExtension({
           for (let x = 0; x < width; x++) {
             const srcX = Math.min(this.sourcePixelWidth - 1, Math.floor((x * this.sourcePixelWidth) / width));
             const srcIndex = (srcY * this.sourcePixelWidth + srcX) * 4;
-            const r = source[srcIndex];
-            const g = source[srcIndex + 1];
-            const b = source[srcIndex + 2];
-            gray[rowOffset + x] = (r + g + b) / (3 * 255);
+            const outIndex = (rowOffset + x) * 3;
+            rgb[outIndex] = source[srcIndex] / 255;
+            rgb[outIndex + 1] = source[srcIndex + 1] / 255;
+            rgb[outIndex + 2] = source[srcIndex + 2] / 255;
           }
         }
 
         const dithered =
-          mode === "floyd"
-            ? this.applyFloydDither(gray, width, height)
-            : this.applyPositionalDither(gray, width, height);
+          mode === "floyd" ? this.applyFloydDither(rgb, width, height) : this.applyPositionalDither(rgb, width, height);
 
         const imageData = this.localPreviewCtx.createImageData(width, height);
         const out = imageData.data;
 
-        for (let i = 0; i < dithered.length; i++) {
-          const v = dithered[i];
+        const pixelCount = width * height;
+        for (let i = 0; i < pixelCount; i++) {
+          const src = i * 3;
           const offset = i * 4;
-          out[offset] = v;
-          out[offset + 1] = v;
-          out[offset + 2] = v;
+          out[offset] = dithered[src];
+          out[offset + 1] = dithered[src + 1];
+          out[offset + 2] = dithered[src + 2];
           out[offset + 3] = 255;
         }
 
@@ -597,7 +616,7 @@ api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
       const aspectRatio = node.originalImage.naturalWidth / node.originalImage.naturalHeight;
       node.size[0] = NODE_BASE_WIDTH;
       const previewHeight = ((NODE_BASE_WIDTH - NODE_PADDING * 2) / (aspectRatio || 1)) * 2 + PREVIEW_GAP;
-      node.size[1] = Math.max(320, NODE_PANEL_HEIGHT + previewHeight);
+      node.size[1] = Math.max(360, NODE_PANEL_HEIGHT + previewHeight + node.getTopReservedHeight() + NODE_PADDING * 2);
       node.hasUserResizedNode = true;
     }
     node.cacheSourceAssets();

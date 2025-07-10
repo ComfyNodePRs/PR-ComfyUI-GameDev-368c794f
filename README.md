@@ -82,7 +82,7 @@ pip install .
   - `dither_mode` (`positional` or `floyd`)
   - `node_id` (hidden `UNIQUE_ID`, used for UI preview messaging)
 - **Output:**
-  - `IMAGE` batch (resized + dithered, monochrome RGB)
+  - `IMAGE` batch (resized + dithered RGB)
 
 ## Usage
 
@@ -117,7 +117,7 @@ pip install .
 - nudge output size (`W-`, `W+`, `H-`, `H+`)
 - reset to source-size positional defaults (`Reset`)
 
-5. Run again to bake the selected output into the graph.
+1. Run again to bake the selected output into the graph.
 
 ## How It Works
 
