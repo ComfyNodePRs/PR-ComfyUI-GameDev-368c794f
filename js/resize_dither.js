@@ -32,6 +32,10 @@ const BUTTON_BORDER_COLOR = "#9a9a9a";
 const PREVIEW_PLACEHOLDER_TEXT_COLOR = "#ebebeb";
 
 const DITHER_MODES = ["positional", "floyd"];
+const FALLBACK_PALETTE = [
+  [0, 0, 0],
+  [255, 255, 255],
+];
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const toInt = (value, fallback = 0) => {
@@ -72,6 +76,8 @@ app.registerExtension({
       localPreviewCtx: null,
       hasUserResizedNode: false,
       controlLayout: null,
+      vgaPalette: [...FALLBACK_PALETTE],
+      binaryToPaletteLut: null,
 
       findWidget: function (name) {
         return this.widgets?.find((w) => w.name === name);
@@ -100,6 +106,46 @@ app.registerExtension({
 
       hideControlWidgets: function () {
         // Intentionally left visible: users can still tweak primitive inputs directly.
+      },
+
+      setPalette: function (palette) {
+        const valid = Array.isArray(palette)
+          ? palette.filter((c) => Array.isArray(c) && c.length === 3 && c.every((v) => Number.isFinite(v)))
+          : [];
+
+        this.vgaPalette = valid.length > 0 ? valid : [...FALLBACK_PALETTE];
+        this.rebuildBinaryPaletteLut();
+      },
+
+      rebuildBinaryPaletteLut: function () {
+        const states = [
+          [0, 0, 0],
+          [0, 0, 255],
+          [0, 255, 0],
+          [0, 255, 255],
+          [255, 0, 0],
+          [255, 0, 255],
+          [255, 255, 0],
+          [255, 255, 255],
+        ];
+
+        const palette = this.vgaPalette?.length ? this.vgaPalette : FALLBACK_PALETTE;
+        this.binaryToPaletteLut = states.map((state) => {
+          let best = palette[0];
+          let bestDist = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < palette.length; i++) {
+            const color = palette[i];
+            const dr = state[0] - color[0];
+            const dg = state[1] - color[1];
+            const db = state[2] - color[2];
+            const dist = dr * dr + dg * dg + db * db;
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = color;
+            }
+          }
+          return [best[0], best[1], best[2]];
+        });
       },
 
       getTopReservedHeight: function () {
@@ -374,14 +420,19 @@ app.registerExtension({
 
         const imageData = this.localPreviewCtx.createImageData(width, height);
         const out = imageData.data;
+        const lut =
+          this.binaryToPaletteLut && this.binaryToPaletteLut.length === 8 ? this.binaryToPaletteLut : FALLBACK_PALETTE;
 
         const pixelCount = width * height;
         for (let i = 0; i < pixelCount; i++) {
           const src = i * 3;
           const offset = i * 4;
-          out[offset] = dithered[src];
-          out[offset + 1] = dithered[src + 1];
-          out[offset + 2] = dithered[src + 2];
+          const stateIndex =
+            (dithered[src] > 127 ? 4 : 0) + (dithered[src + 1] > 127 ? 2 : 0) + (dithered[src + 2] > 127 ? 1 : 0);
+          const color = lut[stateIndex] || lut[0] || [255, 255, 255];
+          out[offset] = color[0];
+          out[offset + 1] = color[1];
+          out[offset + 2] = color[2];
           out[offset + 3] = 255;
         }
 
@@ -592,6 +643,7 @@ app.registerExtension({
     });
 
     node.hideControlWidgets();
+    node.rebuildBinaryPaletteLut();
   },
 });
 
@@ -609,6 +661,10 @@ api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
   }
   if (typeof detail.dither_mode === "string" && DITHER_MODES.includes(detail.dither_mode)) {
     node.setWidgetValue("dither_mode", detail.dither_mode);
+  }
+
+  if (Array.isArray(detail.vga_palette) && detail.vga_palette.length > 0) {
+    node.setPalette(detail.vga_palette);
   }
 
   const onBeforeLoad = () => {

@@ -8,9 +8,36 @@ import torch
 from PIL import Image
 from server import PromptServer  # type: ignore
 
+from .constants import VGA_256_COLORS
+
 
 class ResizeDither:
     """Resize image batches with nearest-neighbor and apply dithering."""
+
+    VGA_COLORS = VGA_256_COLORS
+    VGA_PALETTE_FLOAT_CPU = torch.tensor(VGA_COLORS, dtype=torch.float32).div(255.0)
+    BINARY_RGB_STATES = torch.tensor(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+    BINARY_TO_VGA_INDEX_CPU = (
+        ((BINARY_RGB_STATES.unsqueeze(1) - VGA_PALETTE_FLOAT_CPU.unsqueeze(0)) ** 2)
+        .sum(dim=-1)
+        .argmin(dim=1)
+        .to(torch.int64)
+    )
+    BINARY_TO_VGA_FLOAT_CPU = VGA_PALETTE_FLOAT_CPU.index_select(
+        0, BINARY_TO_VGA_INDEX_CPU
+    )
 
     BAYER_4X4 = torch.tensor(
         [
@@ -144,6 +171,19 @@ or Floyd-Steinberg error diffusion.
         return torch.from_numpy(output).to(device=original_device, dtype=torch.float32)
 
     @classmethod
+    def _map_binary_to_palette(cls, binary_rgb):
+        """Map binary RGB states to nearest colors from the shared VGA palette."""
+        state_idx = (
+            (binary_rgb[..., 0] >= 0.5).to(torch.int64) * 4
+            + (binary_rgb[..., 1] >= 0.5).to(torch.int64) * 2
+            + (binary_rgb[..., 2] >= 0.5).to(torch.int64)
+        )
+
+        lut = cls.BINARY_TO_VGA_FLOAT_CPU.to(device=binary_rgb.device)
+        mapped = lut.index_select(0, state_idx.reshape(-1))
+        return mapped.reshape(*state_idx.shape, 3)
+
+    @classmethod
     def _tensor_to_png_base64(cls, image_tensor):
         """Encode a single tensor image as PNG base64 for frontend previews."""
         img = image_tensor.detach().cpu().clamp(0.0, 1.0)
@@ -183,6 +223,7 @@ or Floyd-Steinberg error diffusion.
                 "width": int(width),
                 "height": int(height),
                 "dither_mode": dither_mode,
+                "vga_palette": self.VGA_COLORS,
             },
         )
 
@@ -199,7 +240,7 @@ or Floyd-Steinberg error diffusion.
         else:
             dithered = self._positional_dither(resized)
 
-        output = dithered
+        output = self._map_binary_to_palette(dithered)
 
         if node_id:
             self._send_initial_data(

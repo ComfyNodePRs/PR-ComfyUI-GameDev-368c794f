@@ -18,6 +18,8 @@ import torch
 from PIL import Image
 from server import PromptServer  # type: ignore
 
+from .constants import VGA_256_COLORS
+
 
 def tensor_to_gray_uint8(image_tensor):
     """Convert a ComfyUI image tensor to uint8 grayscale using torch only."""
@@ -59,24 +61,7 @@ class DepthToLayers:
         {"start": 0.0, "end": 0.3},
     ]
 
-    VGA_COLORS = [
-        (0, 0, 0),
-        (0, 0, 170),
-        (0, 170, 0),
-        (0, 170, 170),
-        (170, 0, 0),
-        (170, 0, 170),
-        (170, 85, 0),
-        (170, 170, 170),
-        (85, 85, 85),
-        (85, 85, 255),
-        (85, 255, 85),
-        (85, 255, 255),
-        (255, 85, 85),
-        (255, 85, 255),
-        (255, 255, 85),
-        (255, 255, 255),
-    ]
+    VGA_COLORS = VGA_256_COLORS
     VGA_PALETTE_FLOAT_CPU = torch.tensor(VGA_COLORS, dtype=torch.float32).div(255.0)
 
     @classmethod
@@ -196,7 +181,7 @@ handles to adjust them. Use shift + click to remove them.
                 "preview_image": tensor_to_png_base64(gray_tensor),
                 "histogram_data": histogram.cpu().tolist(),
                 "default_intervals": self.DEFAULT_INTERVALS,
-                "vga_colors": self.VGA_COLORS,
+                "vga_palette": self.VGA_COLORS,
             },
         )
 

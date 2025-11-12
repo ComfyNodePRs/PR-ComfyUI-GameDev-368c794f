@@ -123,6 +123,7 @@ pip install .
 
 - Backend processing lives in `depth_to_layers.py`, `resize_dither.py`, and `grid_slice.py`.
 - Frontend UI logic lives in `js/depth_to_layers.js` and `js/resize_dither.js`.
+- Shared color constants live in `constants.py` and are reused by both node backends.
 - The Depth to Layers UI previews interval changes locally in the node editor.
 - The Resize + Dither UI previews nearest-neighbor + dithering locally using the same algorithm as backend.
 

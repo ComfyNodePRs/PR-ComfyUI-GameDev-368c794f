@@ -780,8 +780,8 @@ api.addEventListener("game_dev.depth_to_layers.initialise", ({ detail }) => {
       node.allIntervals = cloneIntervals(node.defaultIntervals);
     }
   }
-  if (Array.isArray(detail.vga_colors) && detail.vga_colors.length > 0) {
-    node.vgaColors = detail.vga_colors;
+  if (Array.isArray(detail.vga_palette) && detail.vga_palette.length > 0) {
+    node.vgaColors = detail.vga_palette;
   }
 
   const onAssetLoad = () => {
