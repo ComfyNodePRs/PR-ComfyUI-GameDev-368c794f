@@ -32,10 +32,44 @@ const BUTTON_BORDER_COLOR = "#9a9a9a";
 const PREVIEW_PLACEHOLDER_TEXT_COLOR = "#ebebeb";
 
 const DITHER_MODES = ["positional", "floyd"];
-const FALLBACK_PALETTE = [
-  [0, 0, 0],
-  [255, 255, 255],
-];
+
+const buildVga256Palette = () => {
+  const ega16 = [
+    [0, 0, 0],
+    [0, 0, 170],
+    [0, 170, 0],
+    [0, 170, 170],
+    [170, 0, 0],
+    [170, 0, 170],
+    [170, 85, 0],
+    [170, 170, 170],
+    [85, 85, 85],
+    [85, 85, 255],
+    [85, 255, 85],
+    [85, 255, 255],
+    [255, 85, 85],
+    [255, 85, 255],
+    [255, 255, 85],
+    [255, 255, 255],
+  ];
+
+  const palette = [...ega16];
+  const levels = [0, 95, 135, 175, 215, 255];
+  for (const r of levels) {
+    for (const g of levels) {
+      for (const b of levels) {
+        palette.push([r, g, b]);
+      }
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    const v = 8 + i * 10;
+    palette.push([v, v, v]);
+  }
+  return palette.slice(0, 256);
+};
+
+const FALLBACK_PALETTE = buildVga256Palette();
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const toInt = (value, fallback = 0) => {
@@ -51,6 +85,40 @@ const drawStyledText = (ctx, text, x, y, style) => {
     ...style,
   });
   ctx.fillText(text, x, y);
+};
+const normalizePalette = (rawPalette) => {
+  const toColor = (entry) => {
+    if (Array.isArray(entry) && entry.length >= 3) {
+      const r = Number(entry[0]);
+      const g = Number(entry[1]);
+      const b = Number(entry[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [clamp(Math.round(r), 0, 255), clamp(Math.round(g), 0, 255), clamp(Math.round(b), 0, 255)];
+      }
+    }
+    if (entry && typeof entry === "object") {
+      const r = Number(entry.r ?? entry.red);
+      const g = Number(entry.g ?? entry.green);
+      const b = Number(entry.b ?? entry.blue);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [clamp(Math.round(r), 0, 255), clamp(Math.round(g), 0, 255), clamp(Math.round(b), 0, 255)];
+      }
+    }
+    return null;
+  };
+
+  if (Array.isArray(rawPalette)) {
+    const normalized = rawPalette.map(toColor).filter(Boolean);
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  if (rawPalette && typeof rawPalette === "object") {
+    const keys = Object.keys(rawPalette).sort((a, b) => Number(a) - Number(b));
+    const normalized = keys.map((k) => toColor(rawPalette[k])).filter(Boolean);
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  return null;
 };
 const isPointInRect = (x, y, rect) =>
   !!rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
@@ -109,9 +177,7 @@ app.registerExtension({
       },
 
       setPalette: function (palette) {
-        const valid = Array.isArray(palette)
-          ? palette.filter((c) => Array.isArray(c) && c.length === 3 && c.every((v) => Number.isFinite(v)))
-          : [];
+        const valid = normalizePalette(palette) || [];
 
         this.vgaPalette = valid.length > 0 ? valid : [...FALLBACK_PALETTE];
         this.rebuildBinaryPaletteLut();
@@ -663,8 +729,10 @@ api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
     node.setWidgetValue("dither_mode", detail.dither_mode);
   }
 
-  if (Array.isArray(detail.vga_palette) && detail.vga_palette.length > 0) {
-    node.setPalette(detail.vga_palette);
+  const incomingPalette =
+    normalizePalette(detail.vga_palette) || normalizePalette(detail.vgaPalette) || normalizePalette(detail.palette);
+  if (incomingPalette) {
+    node.setPalette(incomingPalette);
   }
 
   const onBeforeLoad = () => {

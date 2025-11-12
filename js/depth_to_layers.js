@@ -35,10 +35,44 @@ const HOVER_MARKER_SHADOW_COLOR = "rgba(0, 0, 0, 0.88)";
 const INTERVAL_LABEL_BADGE_BG_COLOR = "rgba(245, 218, 154, 0.95)";
 const INTERVAL_LABEL_BADGE_BORDER_COLOR = "rgba(255,255,255,1)";
 const INTERVAL_HANDLE_SELECTED_COLOR = "rgb(233, 62, 15)";
-const FALLBACK_PALETTE = [
-  [0, 0, 0],
-  [255, 255, 255],
-];
+
+const buildVga256Palette = () => {
+  const ega16 = [
+    [0, 0, 0],
+    [0, 0, 170],
+    [0, 170, 0],
+    [0, 170, 170],
+    [170, 0, 0],
+    [170, 0, 170],
+    [170, 85, 0],
+    [170, 170, 170],
+    [85, 85, 85],
+    [85, 85, 255],
+    [85, 255, 85],
+    [85, 255, 255],
+    [255, 85, 85],
+    [255, 85, 255],
+    [255, 255, 85],
+    [255, 255, 255],
+  ];
+
+  const palette = [...ega16];
+  const levels = [0, 95, 135, 175, 215, 255];
+  for (const r of levels) {
+    for (const g of levels) {
+      for (const b of levels) {
+        palette.push([r, g, b]);
+      }
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    const v = 8 + i * 10;
+    palette.push([v, v, v]);
+  }
+  return palette.slice(0, 256);
+};
+
+const FALLBACK_PALETTE = buildVga256Palette();
 const FALLBACK_DEFAULT_INTERVALS = [{ start: 0.0, end: 0.3 }];
 
 const cloneIntervals = (intervals) =>
@@ -50,6 +84,40 @@ const colorToCss = (color) =>
   Array.isArray(color) && color.length === 3 ? `rgb(${color[0]},${color[1]},${color[2]})` : String(color);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const getNextStart = (intervals, index) => (index < intervals.length - 1 ? intervals[index + 1].start : 1);
+const normalizePalette = (rawPalette) => {
+  const toColor = (entry) => {
+    if (Array.isArray(entry) && entry.length >= 3) {
+      const r = Number(entry[0]);
+      const g = Number(entry[1]);
+      const b = Number(entry[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [clamp(Math.round(r), 0, 255), clamp(Math.round(g), 0, 255), clamp(Math.round(b), 0, 255)];
+      }
+    }
+    if (entry && typeof entry === "object") {
+      const r = Number(entry.r ?? entry.red);
+      const g = Number(entry.g ?? entry.green);
+      const b = Number(entry.b ?? entry.blue);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [clamp(Math.round(r), 0, 255), clamp(Math.round(g), 0, 255), clamp(Math.round(b), 0, 255)];
+      }
+    }
+    return null;
+  };
+
+  if (Array.isArray(rawPalette)) {
+    const normalized = rawPalette.map(toColor).filter(Boolean);
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  if (rawPalette && typeof rawPalette === "object") {
+    const keys = Object.keys(rawPalette).sort((a, b) => Number(a) - Number(b));
+    const normalized = keys.map((k) => toColor(rawPalette[k])).filter(Boolean);
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  return null;
+};
 const getHandleY = (area) => area.y + (1.0 - INTERVAL_LEVEL) * area.height;
 const isPointInRect = (x, y, rect) =>
   !!rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
@@ -780,8 +848,10 @@ api.addEventListener("game_dev.depth_to_layers.initialise", ({ detail }) => {
       node.allIntervals = cloneIntervals(node.defaultIntervals);
     }
   }
-  if (Array.isArray(detail.vga_palette) && detail.vga_palette.length > 0) {
-    node.vgaColors = detail.vga_palette;
+  const incomingPalette =
+    normalizePalette(detail.vga_palette) || normalizePalette(detail.vgaPalette) || normalizePalette(detail.palette);
+  if (incomingPalette) {
+    node.vgaColors = incomingPalette;
   }
 
   const onAssetLoad = () => {
