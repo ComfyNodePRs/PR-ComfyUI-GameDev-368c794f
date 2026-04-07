@@ -37,27 +37,8 @@ const INTERVAL_LABEL_BADGE_BORDER_COLOR = "rgba(255,255,255,1)";
 const INTERVAL_HANDLE_SELECTED_COLOR = "rgb(233, 62, 15)";
 
 const buildVga256Palette = () => {
-  const ega16 = [
-    [0, 0, 0],
-    [0, 0, 170],
-    [0, 170, 0],
-    [0, 170, 170],
-    [170, 0, 0],
-    [170, 0, 170],
-    [170, 85, 0],
-    [170, 170, 170],
-    [85, 85, 85],
-    [85, 85, 255],
-    [85, 255, 85],
-    [85, 255, 255],
-    [255, 85, 85],
-    [255, 85, 255],
-    [255, 255, 85],
-    [255, 255, 255],
-  ];
-
-  const palette = [...ega16];
-  const levels = [0, 95, 135, 175, 215, 255];
+  const palette = [];
+  const levels = [0, 51, 102, 153, 204, 255];
   for (const r of levels) {
     for (const g of levels) {
       for (const b of levels) {
@@ -65,11 +46,22 @@ const buildVga256Palette = () => {
       }
     }
   }
-  for (let i = 0; i < 24; i++) {
-    const v = 8 + i * 10;
+
+  for (let i = 0; i < 40; i++) {
+    const v = Math.round((255 * i) / 39);
     palette.push([v, v, v]);
   }
-  return palette.slice(0, 256);
+
+  const deduped = [];
+  const seen = new Set();
+  for (const color of palette) {
+    const key = `${color[0]},${color[1]},${color[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(color);
+  }
+
+  return deduped;
 };
 
 const FALLBACK_PALETTE = buildVga256Palette();

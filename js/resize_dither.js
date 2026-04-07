@@ -34,27 +34,8 @@ const PREVIEW_PLACEHOLDER_TEXT_COLOR = "#ebebeb";
 const DITHER_MODES = ["positional", "floyd"];
 
 const buildVga256Palette = () => {
-  const ega16 = [
-    [0, 0, 0],
-    [0, 0, 170],
-    [0, 170, 0],
-    [0, 170, 170],
-    [170, 0, 0],
-    [170, 0, 170],
-    [170, 85, 0],
-    [170, 170, 170],
-    [85, 85, 85],
-    [85, 85, 255],
-    [85, 255, 85],
-    [85, 255, 255],
-    [255, 85, 85],
-    [255, 85, 255],
-    [255, 255, 85],
-    [255, 255, 255],
-  ];
-
-  const palette = [...ega16];
-  const levels = [0, 95, 135, 175, 215, 255];
+  const palette = [];
+  const levels = [0, 51, 102, 153, 204, 255];
   for (const r of levels) {
     for (const g of levels) {
       for (const b of levels) {
@@ -62,11 +43,22 @@ const buildVga256Palette = () => {
       }
     }
   }
-  for (let i = 0; i < 24; i++) {
-    const v = 8 + i * 10;
+
+  for (let i = 0; i < 40; i++) {
+    const v = Math.round((255 * i) / 39);
     palette.push([v, v, v]);
   }
-  return palette.slice(0, 256);
+
+  const deduped = [];
+  const seen = new Set();
+  for (const color of palette) {
+    const key = `${color[0]},${color[1]},${color[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(color);
+  }
+
+  return deduped;
 };
 
 const FALLBACK_PALETTE = buildVga256Palette();
@@ -145,7 +137,8 @@ app.registerExtension({
       hasUserResizedNode: false,
       controlLayout: null,
       vgaPalette: [...FALLBACK_PALETTE],
-      binaryToPaletteLut: null,
+      paletteFloat: null,
+      paletteInt: null,
       bootstrapRevision: 0,
 
       findWidget: function (name) {
@@ -207,34 +200,47 @@ app.registerExtension({
       },
 
       rebuildBinaryPaletteLut: function () {
-        const states = [
-          [0, 0, 0],
-          [0, 0, 255],
-          [0, 255, 0],
-          [0, 255, 255],
-          [255, 0, 0],
-          [255, 0, 255],
-          [255, 255, 0],
-          [255, 255, 255],
-        ];
-
         const palette = this.vgaPalette?.length ? this.vgaPalette : FALLBACK_PALETTE;
-        this.binaryToPaletteLut = states.map((state) => {
-          let best = palette[0];
-          let bestDist = Number.POSITIVE_INFINITY;
-          for (let i = 0; i < palette.length; i++) {
-            const color = palette[i];
-            const dr = state[0] - color[0];
-            const dg = state[1] - color[1];
-            const db = state[2] - color[2];
-            const dist = dr * dr + dg * dg + db * db;
-            if (dist < bestDist) {
-              bestDist = dist;
-              best = color;
-            }
+        this.paletteInt = palette.map((c) => [c[0], c[1], c[2]]);
+        this.paletteFloat = this.paletteInt.map((c) => [c[0] / 255, c[1] / 255, c[2] / 255]);
+      },
+
+      nearestPaletteIndex: function (r, g, b) {
+        const palette = this.paletteFloat?.length
+          ? this.paletteFloat
+          : FALLBACK_PALETTE.map((c) => [c[0] / 255, c[1] / 255, c[2] / 255]);
+        let bestIndex = 0;
+        let bestDist = Number.POSITIVE_INFINITY;
+
+        for (let i = 0; i < palette.length; i++) {
+          const color = palette[i];
+          const dr = r - color[0];
+          const dg = g - color[1];
+          const db = b - color[2];
+          const dist = dr * dr + dg * dg + db * db;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIndex = i;
           }
-          return [best[0], best[1], best[2]];
-        });
+        }
+
+        return bestIndex;
+      },
+
+      quantizeToPalette: function (rgbFloat, width, height) {
+        const paletteInt = this.paletteInt?.length ? this.paletteInt : FALLBACK_PALETTE;
+        const out = new Uint8Array(width * height * 3);
+
+        for (let i = 0; i < width * height; i++) {
+          const base = i * 3;
+          const idx = this.nearestPaletteIndex(rgbFloat[base], rgbFloat[base + 1], rgbFloat[base + 2]);
+          const color = paletteInt[idx] || paletteInt[0] || [255, 255, 255];
+          out[base] = color[0];
+          out[base + 1] = color[1];
+          out[base + 2] = color[2];
+        }
+
+        return out;
       },
 
       getTopReservedHeight: function () {
@@ -420,52 +426,75 @@ app.registerExtension({
       },
 
       applyPositionalDither: function (rgb, width, height) {
-        const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-        const out = new Uint8Array(rgb.length);
+        // Match GlitchNodes Pixel8Bit ordered-size=8 behavior.
+        const bayer8 = [
+          0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62,
+          30, 54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31,
+          55, 23, 61, 29, 53, 21,
+        ];
+        const nudged = new Float32Array(rgb.length);
 
         for (let y = 0; y < height; y++) {
           const rowOffset = y * width;
-          const bayerRow = (y & 3) * 4;
+          const bayerRow = (y & 7) * 8;
           for (let x = 0; x < width; x++) {
             const i = rowOffset + x;
             const base = i * 3;
-            const threshold = (bayer[bayerRow + (x & 3)] + 0.5) / 16.0;
-            out[base] = rgb[base] >= threshold ? 255 : 0;
-            out[base + 1] = rgb[base + 1] >= threshold ? 255 : 0;
-            out[base + 2] = rgb[base + 2] >= threshold ? 255 : 0;
+            const threshold = (bayer8[bayerRow + (x & 7)] + 0.5) / 64.0;
+            const nudge = (threshold - 0.5) / 64.0;
+            nudged[base] = clamp(rgb[base] + nudge, 0, 1);
+            nudged[base + 1] = clamp(rgb[base + 1] + nudge, 0, 1);
+            nudged[base + 2] = clamp(rgb[base + 2] + nudge, 0, 1);
           }
         }
 
-        return out;
+        return this.quantizeToPalette(nudged, width, height);
       },
 
       applyFloydDither: function (rgb, width, height) {
         const work = new Float32Array(rgb);
         const out = new Uint8Array(rgb.length);
         const rowStride = width * 3;
+        const paletteInt = this.paletteInt?.length ? this.paletteInt : FALLBACK_PALETTE;
+        const paletteFloat = this.paletteFloat?.length
+          ? this.paletteFloat
+          : FALLBACK_PALETTE.map((c) => [c[0] / 255, c[1] / 255, c[2] / 255]);
 
         for (let y = 0; y < height; y++) {
           const rowOffset = y * width;
           for (let x = 0; x < width; x++) {
             const i = (rowOffset + x) * 3;
-            for (let c = 0; c < 3; c++) {
-              const oldPixel = work[i + c];
-              const newPixel = oldPixel >= 0.5 ? 1 : 0;
-              out[i + c] = newPixel ? 255 : 0;
+            const idx = this.nearestPaletteIndex(work[i], work[i + 1], work[i + 2]);
+            const colorI = paletteInt[idx] || paletteInt[0] || [255, 255, 255];
+            const colorF = paletteFloat[idx] || paletteFloat[0] || [1, 1, 1];
 
-              const error = oldPixel - newPixel;
-              if (x + 1 < width) {
-                work[i + 3 + c] += error * (7 / 16);
+            out[i] = colorI[0];
+            out[i + 1] = colorI[1];
+            out[i + 2] = colorI[2];
+
+            const errR = work[i] - colorF[0];
+            const errG = work[i + 1] - colorF[1];
+            const errB = work[i + 2] - colorF[2];
+
+            if (x + 1 < width) {
+              work[i + 3] = clamp(work[i + 3] + errR * (7 / 16), 0, 1);
+              work[i + 4] = clamp(work[i + 4] + errG * (7 / 16), 0, 1);
+              work[i + 5] = clamp(work[i + 5] + errB * (7 / 16), 0, 1);
+            }
+            if (y + 1 < height) {
+              const down = i + rowStride;
+              if (x > 0) {
+                work[down - 3] = clamp(work[down - 3] + errR * (3 / 16), 0, 1);
+                work[down - 2] = clamp(work[down - 2] + errG * (3 / 16), 0, 1);
+                work[down - 1] = clamp(work[down - 1] + errB * (3 / 16), 0, 1);
               }
-              if (y + 1 < height) {
-                const down = i + rowStride;
-                if (x > 0) {
-                  work[down - 3 + c] += error * (3 / 16);
-                }
-                work[down + c] += error * (5 / 16);
-                if (x + 1 < width) {
-                  work[down + 3 + c] += error * (1 / 16);
-                }
+              work[down] = clamp(work[down] + errR * (5 / 16), 0, 1);
+              work[down + 1] = clamp(work[down + 1] + errG * (5 / 16), 0, 1);
+              work[down + 2] = clamp(work[down + 2] + errB * (5 / 16), 0, 1);
+              if (x + 1 < width) {
+                work[down + 3] = clamp(work[down + 3] + errR * (1 / 16), 0, 1);
+                work[down + 4] = clamp(work[down + 4] + errG * (1 / 16), 0, 1);
+                work[down + 5] = clamp(work[down + 5] + errB * (1 / 16), 0, 1);
               }
             }
           }
@@ -512,19 +541,14 @@ app.registerExtension({
 
         const imageData = this.localPreviewCtx.createImageData(width, height);
         const out = imageData.data;
-        const lut =
-          this.binaryToPaletteLut && this.binaryToPaletteLut.length === 8 ? this.binaryToPaletteLut : FALLBACK_PALETTE;
 
         const pixelCount = width * height;
         for (let i = 0; i < pixelCount; i++) {
           const src = i * 3;
           const offset = i * 4;
-          const stateIndex =
-            (dithered[src] > 127 ? 4 : 0) + (dithered[src + 1] > 127 ? 2 : 0) + (dithered[src + 2] > 127 ? 1 : 0);
-          const color = lut[stateIndex] || lut[0] || [255, 255, 255];
-          out[offset] = color[0];
-          out[offset + 1] = color[1];
-          out[offset + 2] = color[2];
+          out[offset] = dithered[src];
+          out[offset + 1] = dithered[src + 1];
+          out[offset + 2] = dithered[src + 2];
           out[offset + 3] = 255;
         }
 

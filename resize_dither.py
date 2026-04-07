@@ -16,38 +16,21 @@ class ResizeDither:
 
     VGA_COLORS = VGA_256_COLORS
     VGA_PALETTE_FLOAT_CPU = torch.tensor(VGA_COLORS, dtype=torch.float32).div(255.0)
-    BINARY_RGB_STATES = torch.tensor(
-        [
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 1.0, 1.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 1.0],
-            [1.0, 1.0, 0.0],
-            [1.0, 1.0, 1.0],
-        ],
-        dtype=torch.float32,
-    )
-    BINARY_TO_VGA_INDEX_CPU = (
-        ((BINARY_RGB_STATES.unsqueeze(1) - VGA_PALETTE_FLOAT_CPU.unsqueeze(0)) ** 2)
-        .sum(dim=-1)
-        .argmin(dim=1)
-        .to(torch.int64)
-    )
-    BINARY_TO_VGA_FLOAT_CPU = VGA_PALETTE_FLOAT_CPU.index_select(
-        0, BINARY_TO_VGA_INDEX_CPU
-    )
+    VGA_PALETTE_NUMPY = np.array(VGA_COLORS, dtype=np.float32) / 255.0
 
-    BAYER_4X4 = torch.tensor(
+    BAYER_8X8 = torch.tensor(
         [
-            [0, 8, 2, 10],
-            [12, 4, 14, 6],
-            [3, 11, 1, 9],
-            [15, 7, 13, 5],
+            [0, 32, 8, 40, 2, 34, 10, 42],
+            [48, 16, 56, 24, 50, 18, 58, 26],
+            [12, 44, 4, 36, 14, 46, 6, 38],
+            [60, 28, 52, 20, 62, 30, 54, 22],
+            [3, 35, 11, 43, 1, 33, 9, 41],
+            [51, 19, 59, 27, 49, 17, 57, 25],
+            [15, 47, 7, 39, 13, 45, 5, 37],
+            [63, 31, 55, 23, 61, 29, 53, 21],
         ],
         dtype=torch.float32,
-    )
+    ).div(64.0)
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -127,25 +110,47 @@ or Floyd-Steinberg error diffusion.
         return rgb_images.index_select(1, y_idx).index_select(2, x_idx)
 
     @classmethod
+    def _nearest_palette_torch(cls, rgb_images):
+        """Nearest-color quantization in torch against shared VGA palette."""
+        palette = cls.VGA_PALETTE_FLOAT_CPU.to(
+            device=rgb_images.device, dtype=rgb_images.dtype
+        )
+        flat = rgb_images.reshape(-1, 3)
+        out = torch.empty_like(flat)
+
+        chunk_size = 65536
+        for start in range(0, flat.shape[0], chunk_size):
+            end = min(start + chunk_size, flat.shape[0])
+            block = flat[start:end]
+            dist2 = ((block.unsqueeze(1) - palette.unsqueeze(0)) ** 2).sum(dim=-1)
+            idx = dist2.argmin(dim=1)
+            out[start:end] = palette.index_select(0, idx)
+
+        return out.reshape_as(rgb_images)
+
+    @classmethod
     def _positional_dither(cls, rgb_images):
-        """Apply ordered Bayer dithering to RGB batch [B,H,W,3]."""
+        """GlitchNodes-style ordered dithering: Bayer nudge + nearest palette."""
         _, h, w, _ = rgb_images.shape
-        bayer = cls.BAYER_4X4.to(device=rgb_images.device)
+        bayer = cls.BAYER_8X8.to(device=rgb_images.device)
 
-        repeated = bayer.repeat((h + 3) // 4, (w + 3) // 4)[:h, :w]
-        threshold_map = (repeated + 0.5) / 16.0
-        threshold_map = threshold_map.clamp(0.0, 1.0).unsqueeze(0).unsqueeze(-1)
-
-        return (rgb_images >= threshold_map).to(torch.float32)
+        repeated = bayer.repeat((h + 7) // 8, (w + 7) // 8)[:h, :w]
+        threshold = repeated - 0.5
+        nudged = torch.clamp(
+            rgb_images + threshold.unsqueeze(0).unsqueeze(-1) / 64.0,
+            0.0,
+            1.0,
+        )
+        return cls._nearest_palette_torch(nudged)
 
     @classmethod
     def _floyd_dither(cls, rgb_images):
-        """Apply Floyd-Steinberg dithering to RGB batch [B,H,W,3]."""
-        threshold = 0.5
+        """GlitchNodes-style Floyd-Steinberg error diffusion to full palette."""
         original_device = rgb_images.device
 
         working = rgb_images.detach().to("cpu", dtype=torch.float32).numpy()
         output = np.zeros_like(working, dtype=np.float32)
+        palette = cls.VGA_PALETTE_NUMPY
 
         for bi in range(working.shape[0]):
             img = working[bi].copy()
@@ -155,33 +160,34 @@ or Floyd-Steinberg error diffusion.
             for y in range(h):
                 for x in range(w):
                     old_pixel = img[y, x, :]
-                    new_pixel = (old_pixel >= threshold).astype(np.float32)
+                    diff = palette - old_pixel[None, :]
+                    idx = np.argmin(np.sum(diff * diff, axis=1))
+                    new_pixel = palette[idx]
                     out[y, x] = new_pixel
 
                     error = old_pixel - new_pixel
                     if x + 1 < w:
-                        img[y, x + 1, :] += error * (7.0 / 16.0)
+                        img[y, x + 1, :] = np.clip(
+                            img[y, x + 1, :] + error * (7.0 / 16.0), 0.0, 1.0
+                        )
                     if y + 1 < h:
                         if x > 0:
-                            img[y + 1, x - 1, :] += error * (3.0 / 16.0)
-                        img[y + 1, x, :] += error * (5.0 / 16.0)
+                            img[y + 1, x - 1, :] = np.clip(
+                                img[y + 1, x - 1, :] + error * (3.0 / 16.0),
+                                0.0,
+                                1.0,
+                            )
+                        img[y + 1, x, :] = np.clip(
+                            img[y + 1, x, :] + error * (5.0 / 16.0), 0.0, 1.0
+                        )
                         if x + 1 < w:
-                            img[y + 1, x + 1, :] += error * (1.0 / 16.0)
+                            img[y + 1, x + 1, :] = np.clip(
+                                img[y + 1, x + 1, :] + error * (1.0 / 16.0),
+                                0.0,
+                                1.0,
+                            )
 
         return torch.from_numpy(output).to(device=original_device, dtype=torch.float32)
-
-    @classmethod
-    def _map_binary_to_palette(cls, binary_rgb):
-        """Map binary RGB states to nearest colors from the shared VGA palette."""
-        state_idx = (
-            (binary_rgb[..., 0] >= 0.5).to(torch.int64) * 4
-            + (binary_rgb[..., 1] >= 0.5).to(torch.int64) * 2
-            + (binary_rgb[..., 2] >= 0.5).to(torch.int64)
-        )
-
-        lut = cls.BINARY_TO_VGA_FLOAT_CPU.to(device=binary_rgb.device)
-        mapped = lut.index_select(0, state_idx.reshape(-1))
-        return mapped.reshape(*state_idx.shape, 3)
 
     @classmethod
     def _resolve_target_size(
@@ -271,7 +277,7 @@ or Floyd-Steinberg error diffusion.
         else:
             dithered = self._positional_dither(resized)
 
-        output = self._map_binary_to_palette(dithered)
+        output = dithered
 
         if node_id:
             self._send_initial_data(

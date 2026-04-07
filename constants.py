@@ -2,39 +2,34 @@
 
 
 def _build_vga_256_palette():
-    """Build a 256-color VGA-like palette as RGB tuples in [0, 255]."""
-    ega_16 = [
-        (0, 0, 0),
-        (0, 0, 170),
-        (0, 170, 0),
-        (0, 170, 170),
-        (170, 0, 0),
-        (170, 0, 170),
-        (170, 85, 0),
-        (170, 170, 170),
-        (85, 85, 85),
-        (85, 85, 255),
-        (85, 255, 85),
-        (85, 255, 255),
-        (255, 85, 85),
-        (255, 85, 255),
-        (255, 255, 85),
-        (255, 255, 255),
-    ]
+    """Build VGA-256 palette using the same method as GlitchNodes Pixel8Bit.
 
-    palette = list(ega_16)
+    Palette recipe:
+    - 6x6x6 RGB cube with levels {0, 51, 102, 153, 204, 255}
+    - 40-step grayscale ramp across 0..255
+    - Remove exact duplicates while preserving first occurrence order
+    """
+    levels = [0, 51, 102, 153, 204, 255]
+    palette = []
 
-    levels = [0, 95, 135, 175, 215, 255]
     for r in levels:
         for g in levels:
             for b in levels:
                 palette.append((r, g, b))
 
-    for i in range(24):
-        v = 8 + i * 10
-        palette.append((v, v, v))
+    for i in range(40):
+        value = int(round((255.0 * i) / 39.0))
+        palette.append((value, value, value))
 
-    return palette[:256]
+    deduped = []
+    seen = set()
+    for color in palette:
+        if color in seen:
+            continue
+        seen.add(color)
+        deduped.append(color)
+
+    return deduped
 
 
 VGA_256_COLORS = _build_vga_256_palette()
