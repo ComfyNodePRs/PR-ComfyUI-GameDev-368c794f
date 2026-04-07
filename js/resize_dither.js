@@ -78,6 +78,13 @@ const drawStyledText = (ctx, text, x, y, style) => {
   });
   ctx.fillText(text, x, y);
 };
+const setNearestNeighborScaling = (ctx) => {
+  ctx.imageSmoothingEnabled = false;
+  if ("mozImageSmoothingEnabled" in ctx) ctx.mozImageSmoothingEnabled = false;
+  if ("webkitImageSmoothingEnabled" in ctx) ctx.webkitImageSmoothingEnabled = false;
+  if ("msImageSmoothingEnabled" in ctx) ctx.msImageSmoothingEnabled = false;
+  if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "low";
+};
 const normalizePalette = (rawPalette) => {
   const toColor = (entry) => {
     if (Array.isArray(entry) && entry.length >= 3) {
@@ -611,6 +618,7 @@ app.registerExtension({
 
         if (this.originalImage) {
           ctx.save();
+          setNearestNeighborScaling(ctx);
           ctx.beginPath();
           ctx.rect(topPreviewArea.x, topPreviewArea.y, topPreviewArea.width, topPreviewArea.height);
           ctx.clip();
@@ -634,6 +642,7 @@ app.registerExtension({
 
         if (this.imagePreview) {
           ctx.save();
+          setNearestNeighborScaling(ctx);
           ctx.beginPath();
           ctx.rect(bottomPreviewArea.x, bottomPreviewArea.y, bottomPreviewArea.width, bottomPreviewArea.height);
           ctx.clip();
