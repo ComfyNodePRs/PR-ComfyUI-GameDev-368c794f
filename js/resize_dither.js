@@ -154,7 +154,29 @@ app.registerExtension({
 
       getIntWidgetValue: function (name, fallback) {
         const widget = this.findWidget(name);
-        return clamp(toInt(widget?.value, fallback), 1, MAX_DIMENSION);
+        return clamp(toInt(widget?.value, fallback), 0, MAX_DIMENSION);
+      },
+
+      resolveTargetSize: function (requestedWidth, requestedHeight) {
+        const srcWidth = this.sourcePixelWidth > 0 ? this.sourcePixelWidth : Math.max(1, requestedWidth || 1);
+        const srcHeight = this.sourcePixelHeight > 0 ? this.sourcePixelHeight : Math.max(1, requestedHeight || 1);
+
+        let width = requestedWidth;
+        let height = requestedHeight;
+
+        if (width <= 0 && height <= 0) {
+          width = srcWidth;
+          height = srcHeight;
+        } else if (width <= 0) {
+          width = Math.max(1, Math.round((srcWidth * height) / srcHeight));
+        } else if (height <= 0) {
+          height = Math.max(1, Math.round((srcHeight * width) / srcWidth));
+        }
+
+        return {
+          width: clamp(width, 1, MAX_DIMENSION),
+          height: clamp(height, 1, MAX_DIMENSION),
+        };
       },
 
       getModeValue: function () {
@@ -457,8 +479,11 @@ app.registerExtension({
           return;
         }
 
-        const width = this.getIntWidgetValue("width", this.sourcePixelWidth || 256);
-        const height = this.getIntWidgetValue("height", this.sourcePixelHeight || 256);
+        const requestedWidth = this.getIntWidgetValue("width", this.sourcePixelWidth || 0);
+        const requestedHeight = this.getIntWidgetValue("height", this.sourcePixelHeight || 0);
+        const target = this.resolveTargetSize(requestedWidth, requestedHeight);
+        const width = target.width;
+        const height = target.height;
         const mode = this.getModeValue();
 
         const canvas = this.ensurePreviewCanvas(width, height);
@@ -514,8 +539,8 @@ app.registerExtension({
       },
 
       updateBackend: function () {
-        const width = this.getIntWidgetValue("width", 256);
-        const height = this.getIntWidgetValue("height", 256);
+        const width = this.getIntWidgetValue("width", 0);
+        const height = this.getIntWidgetValue("height", 0);
         this.setWidgetValue("width", width);
         this.setWidgetValue("height", height);
 
@@ -534,8 +559,8 @@ app.registerExtension({
 
       adjustDimension: function (axis, delta) {
         const widgetName = axis === "w" ? "width" : "height";
-        const current = this.getIntWidgetValue(widgetName, 256);
-        this.setWidgetValue(widgetName, clamp(current + delta, 1, MAX_DIMENSION));
+        const current = this.getIntWidgetValue(widgetName, 0);
+        this.setWidgetValue(widgetName, clamp(current + delta, 0, MAX_DIMENSION));
         this.updateBackend();
       },
 
@@ -631,11 +656,14 @@ app.registerExtension({
           this.controlLayout.adjustButtons.forEach((button) => this.drawButton(ctx, button, false));
         }
 
-        const width = this.getIntWidgetValue("width", 256);
-        const height = this.getIntWidgetValue("height", 256);
+        const requestedWidth = this.getIntWidgetValue("width", 0);
+        const requestedHeight = this.getIntWidgetValue("height", 0);
+        const resolved = this.resolveTargetSize(requestedWidth, requestedHeight);
+        const widthLabel = requestedWidth === 0 ? "auto" : String(requestedWidth);
+        const heightLabel = requestedHeight === 0 ? "auto" : String(requestedHeight);
         drawStyledText(
           ctx,
-          `Output: ${width} x ${height}`,
+          `Output: ${widthLabel} x ${heightLabel} -> ${resolved.width} x ${resolved.height}`,
           controlsArea.x + controlsArea.width / 2,
           controlsArea.y - 8,
           {
@@ -724,10 +752,10 @@ api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
   const revision = node.bootstrapRevision;
 
   if (Number.isFinite(detail.width)) {
-    node.setWidgetValue("width", clamp(toInt(detail.width, 256), 1, MAX_DIMENSION));
+    node.setWidgetValue("width", clamp(toInt(detail.width, 0), 0, MAX_DIMENSION));
   }
   if (Number.isFinite(detail.height)) {
-    node.setWidgetValue("height", clamp(toInt(detail.height, 256), 1, MAX_DIMENSION));
+    node.setWidgetValue("height", clamp(toInt(detail.height, 0), 0, MAX_DIMENSION));
   }
   if (typeof detail.dither_mode === "string" && DITHER_MODES.includes(detail.dither_mode)) {
     node.setWidgetValue("dither_mode", detail.dither_mode);

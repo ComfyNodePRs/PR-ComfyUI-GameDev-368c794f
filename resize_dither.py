@@ -54,8 +54,8 @@ class ResizeDither:
         return {
             "required": {
                 "images": ("IMAGE",),
-                "width": ("INT", {"default": 256, "min": 1, "max": 8192}),
-                "height": ("INT", {"default": 256, "min": 1, "max": 8192}),
+                "width": ("INT", {"default": 0, "min": 0, "max": 8192}),
+                "height": ("INT", {"default": 200, "min": 0, "max": 8192}),
                 "dither_mode": (("positional", "floyd"), {"default": "positional"}),
             },
             "hidden": {
@@ -184,6 +184,33 @@ or Floyd-Steinberg error diffusion.
         return mapped.reshape(*state_idx.shape, 3)
 
     @classmethod
+    def _resolve_target_size(
+        cls, requested_width, requested_height, src_width, src_height
+    ):
+        """Resolve width/height with auto(0) semantics.
+
+        Rules:
+        - (0, 0): keep original size
+        - (0, h): compute width proportionally
+        - (w, 0): compute height proportionally
+        """
+        width = int(requested_width)
+        height = int(requested_height)
+        src_width = max(1, int(src_width))
+        src_height = max(1, int(src_height))
+
+        if width <= 0 and height <= 0:
+            width, height = src_width, src_height
+        elif width <= 0:
+            width = max(1, int(round(src_width * (height / src_height))))
+        elif height <= 0:
+            height = max(1, int(round(src_height * (width / src_width))))
+
+        width = int(np.clip(width, 1, 8192))
+        height = int(np.clip(height, 1, 8192))
+        return width, height
+
+    @classmethod
     def _tensor_to_png_base64(cls, image_tensor):
         """Encode a single tensor image as PNG base64 for frontend previews."""
         img = image_tensor.detach().cpu().clamp(0.0, 1.0)
@@ -229,10 +256,14 @@ or Floyd-Steinberg error diffusion.
 
     def transform(self, images, width, height, dither_mode, node_id=None):
         """ComfyUI entry point for batch resize + dithering."""
-        width = int(width)
-        height = int(height)
+        requested_width = int(width)
+        requested_height = int(height)
 
         rgb = self._tensor_to_rgb(images)
+        _, src_h, src_w, _ = rgb.shape
+        width, height = self._resolve_target_size(
+            requested_width, requested_height, src_w, src_h
+        )
         resized = self._resize_nearest(rgb, width, height)
 
         if dither_mode == "floyd":
@@ -247,8 +278,8 @@ or Floyd-Steinberg error diffusion.
                 node_id=node_id,
                 before_image=images[0],
                 after_image=output[0],
-                width=width,
-                height=height,
+                width=requested_width,
+                height=requested_height,
                 dither_mode=dither_mode,
             )
 
