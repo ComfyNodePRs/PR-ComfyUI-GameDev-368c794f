@@ -40,6 +40,14 @@ class ResizeDither:
                 "width": ("INT", {"default": 0, "min": 0, "max": 8192}),
                 "height": ("INT", {"default": 200, "min": 0, "max": 8192}),
                 "dither_mode": (("positional", "floyd"), {"default": "positional"}),
+                "palette_mode": (
+                    ("vga_256", "optimized_x_colors"),
+                    {"default": "vga_256"},
+                ),
+                "palette_colors": (
+                    "INT",
+                    {"default": 24, "min": 2, "max": 256},
+                ),
             },
             "hidden": {
                 "node_id": "UNIQUE_ID",
@@ -110,11 +118,9 @@ or Floyd-Steinberg error diffusion.
         return rgb_images.index_select(1, y_idx).index_select(2, x_idx)
 
     @classmethod
-    def _nearest_palette_torch(cls, rgb_images):
-        """Nearest-color quantization in torch against shared VGA palette."""
-        palette = cls.VGA_PALETTE_FLOAT_CPU.to(
-            device=rgb_images.device, dtype=rgb_images.dtype
-        )
+    def _nearest_palette_torch(cls, rgb_images, palette):
+        """Nearest-color quantization in torch against provided palette."""
+        palette = palette.to(device=rgb_images.device, dtype=rgb_images.dtype)
         flat = rgb_images.reshape(-1, 3)
         out = torch.empty_like(flat)
 
@@ -129,7 +135,7 @@ or Floyd-Steinberg error diffusion.
         return out.reshape_as(rgb_images)
 
     @classmethod
-    def _positional_dither(cls, rgb_images):
+    def _positional_dither(cls, rgb_images, palette):
         """GlitchNodes-style ordered dithering: Bayer nudge + nearest palette."""
         _, h, w, _ = rgb_images.shape
         bayer = cls.BAYER_8X8.to(device=rgb_images.device)
@@ -141,16 +147,16 @@ or Floyd-Steinberg error diffusion.
             0.0,
             1.0,
         )
-        return cls._nearest_palette_torch(nudged)
+        return cls._nearest_palette_torch(nudged, palette)
 
     @classmethod
-    def _floyd_dither(cls, rgb_images):
+    def _floyd_dither(cls, rgb_images, palette):
         """GlitchNodes-style Floyd-Steinberg error diffusion to full palette."""
         original_device = rgb_images.device
 
         working = rgb_images.detach().to("cpu", dtype=torch.float32).numpy()
         output = np.zeros_like(working, dtype=np.float32)
-        palette = cls.VGA_PALETTE_NUMPY
+        palette = palette.detach().to("cpu", dtype=torch.float32).numpy()
 
         for bi in range(working.shape[0]):
             img = working[bi].copy()
@@ -188,6 +194,54 @@ or Floyd-Steinberg error diffusion.
                             )
 
         return torch.from_numpy(output).to(device=original_device, dtype=torch.float32)
+
+    @classmethod
+    def _build_optimized_palette(cls, rgb_images, k_colors):
+        """Build an adaptive K-color palette from the resized images.
+
+        Uses a deterministic k-means style clustering over sampled pixels.
+        """
+        k = int(np.clip(k_colors, 2, 256))
+        pixels = (
+            rgb_images.detach().to("cpu", dtype=torch.float32).numpy().reshape(-1, 3)
+        )
+        if pixels.shape[0] == 0:
+            return cls.VGA_PALETTE_FLOAT_CPU
+
+        sample_limit = 20000
+        if pixels.shape[0] > sample_limit:
+            step = max(1, pixels.shape[0] // sample_limit)
+            sample = pixels[::step][:sample_limit]
+        else:
+            sample = pixels
+
+        if sample.shape[0] < k:
+            reps = int(np.ceil(k / sample.shape[0]))
+            sample = np.tile(sample, (reps, 1))[:k]
+
+        init_idx = np.linspace(0, sample.shape[0] - 1, k, dtype=np.int64)
+        centers = sample[init_idx].copy()
+
+        for _ in range(10):
+            diff = sample[:, None, :] - centers[None, :, :]
+            dist2 = np.sum(diff * diff, axis=2)
+            labels = np.argmin(dist2, axis=1)
+
+            for j in range(k):
+                pts = sample[labels == j]
+                if pts.size > 0:
+                    centers[j] = pts.mean(axis=0)
+
+        lum = 0.2126 * centers[:, 0] + 0.7152 * centers[:, 1] + 0.0722 * centers[:, 2]
+        centers = centers[np.argsort(lum)]
+        centers = np.clip(centers, 0.0, 1.0)
+        return torch.from_numpy(centers).to(dtype=torch.float32)
+
+    @classmethod
+    def _resolve_palette(cls, rgb_images, palette_mode, palette_colors):
+        if palette_mode == "optimized_x_colors":
+            return cls._build_optimized_palette(rgb_images, palette_colors)
+        return cls.VGA_PALETTE_FLOAT_CPU
 
     @classmethod
     def _resolve_target_size(
@@ -245,6 +299,9 @@ or Floyd-Steinberg error diffusion.
         width,
         height,
         dither_mode,
+        palette_mode,
+        palette_colors,
+        palette,
     ):
         """Send first-run preview payload to frontend."""
         PromptServer.instance.send_sync(
@@ -256,14 +313,34 @@ or Floyd-Steinberg error diffusion.
                 "width": int(width),
                 "height": int(height),
                 "dither_mode": dither_mode,
-                "vga_palette": self.VGA_COLORS,
+                "palette_mode": palette_mode,
+                "palette_colors": int(palette_colors),
+                "vga_palette": (
+                    palette.detach()
+                    .cpu()
+                    .clamp(0.0, 1.0)
+                    .mul(255.0)
+                    .round()
+                    .to(torch.int64)
+                    .tolist()
+                ),
             },
         )
 
-    def transform(self, images, width, height, dither_mode, node_id=None):
+    def transform(
+        self,
+        images,
+        width,
+        height,
+        dither_mode,
+        palette_mode,
+        palette_colors,
+        node_id=None,
+    ):
         """ComfyUI entry point for batch resize + dithering."""
         requested_width = int(width)
         requested_height = int(height)
+        palette_colors = int(palette_colors)
 
         rgb = self._tensor_to_rgb(images)
         _, src_h, src_w, _ = rgb.shape
@@ -271,11 +348,12 @@ or Floyd-Steinberg error diffusion.
             requested_width, requested_height, src_w, src_h
         )
         resized = self._resize_nearest(rgb, width, height)
+        palette = self._resolve_palette(resized, palette_mode, palette_colors)
 
         if dither_mode == "floyd":
-            dithered = self._floyd_dither(resized)
+            dithered = self._floyd_dither(resized, palette)
         else:
-            dithered = self._positional_dither(resized)
+            dithered = self._positional_dither(resized, palette)
 
         output = dithered
 
@@ -287,6 +365,9 @@ or Floyd-Steinberg error diffusion.
                 width=requested_width,
                 height=requested_height,
                 dither_mode=dither_mode,
+                palette_mode=palette_mode,
+                palette_colors=palette_colors,
+                palette=palette,
             )
 
         return (output,)

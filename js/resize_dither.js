@@ -32,6 +32,9 @@ const BUTTON_BORDER_COLOR = "#9a9a9a";
 const PREVIEW_PLACEHOLDER_TEXT_COLOR = "#ebebeb";
 
 const DITHER_MODES = ["positional", "floyd"];
+const PALETTE_MODES = ["vga_256", "optimized_x_colors"];
+const MIN_PALETTE_COLORS = 2;
+const MAX_PALETTE_COLORS = 256;
 
 const buildVga256Palette = () => {
   const palette = [];
@@ -185,6 +188,18 @@ app.registerExtension({
         return DITHER_MODES.includes(mode) ? mode : "positional";
       },
 
+      getPaletteModeValue: function () {
+        const widget = this.findWidget("palette_mode");
+        const mode = String(widget?.value || "vga_256");
+        return PALETTE_MODES.includes(mode) ? mode : "vga_256";
+      },
+
+      getPaletteColorsValue: function () {
+        const widget = this.findWidget("palette_colors");
+        const raw = toInt(widget?.value, 24);
+        return clamp(raw, MIN_PALETTE_COLORS, MAX_PALETTE_COLORS);
+      },
+
       setWidgetValue: function (name, value) {
         const widget = this.findWidget(name);
         if (!widget) return;
@@ -207,9 +222,95 @@ app.registerExtension({
       },
 
       rebuildBinaryPaletteLut: function () {
-        const palette = this.vgaPalette?.length ? this.vgaPalette : FALLBACK_PALETTE;
-        this.paletteInt = palette.map((c) => [c[0], c[1], c[2]]);
+        this.setActivePalette(this.vgaPalette?.length ? this.vgaPalette : FALLBACK_PALETTE);
+      },
+
+      setActivePalette: function (palette) {
+        const normalized = normalizePalette(palette);
+        const resolved = normalized && normalized.length > 0 ? normalized : FALLBACK_PALETTE;
+        this.paletteInt = resolved.map((c) => [c[0], c[1], c[2]]);
         this.paletteFloat = this.paletteInt.map((c) => [c[0] / 255, c[1] / 255, c[2] / 255]);
+      },
+
+      buildOptimizedPalette: function (rgb, width, height, kColors) {
+        const pixelCount = width * height;
+        if (pixelCount <= 0) {
+          return this.vgaPalette;
+        }
+
+        const k = clamp(toInt(kColors, 24), MIN_PALETTE_COLORS, MAX_PALETTE_COLORS);
+        const sampleLimit = 20000;
+        const step = Math.max(1, Math.floor(pixelCount / sampleLimit));
+        const sample = [];
+
+        for (let i = 0; i < pixelCount; i += step) {
+          const base = i * 3;
+          sample.push([rgb[base], rgb[base + 1], rgb[base + 2]]);
+          if (sample.length >= sampleLimit) break;
+        }
+
+        if (sample.length === 0) {
+          return this.vgaPalette;
+        }
+
+        const originalSampleLength = sample.length;
+        while (sample.length < k) {
+          sample.push(sample[sample.length % originalSampleLength].slice());
+        }
+
+        const centers = [];
+        for (let j = 0; j < k; j++) {
+          const index = Math.round((j * (sample.length - 1)) / Math.max(1, k - 1));
+          centers.push(sample[index].slice());
+        }
+
+        for (let iter = 0; iter < 10; iter++) {
+          const sumR = new Float32Array(k);
+          const sumG = new Float32Array(k);
+          const sumB = new Float32Array(k);
+          const counts = new Uint32Array(k);
+
+          for (let i = 0; i < sample.length; i++) {
+            const point = sample[i];
+            let bestIdx = 0;
+            let bestDist = Number.POSITIVE_INFINITY;
+
+            for (let j = 0; j < k; j++) {
+              const center = centers[j];
+              const dr = point[0] - center[0];
+              const dg = point[1] - center[1];
+              const db = point[2] - center[2];
+              const dist = dr * dr + dg * dg + db * db;
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = j;
+              }
+            }
+
+            sumR[bestIdx] += point[0];
+            sumG[bestIdx] += point[1];
+            sumB[bestIdx] += point[2];
+            counts[bestIdx] += 1;
+          }
+
+          for (let j = 0; j < k; j++) {
+            if (counts[j] > 0) {
+              centers[j][0] = sumR[j] / counts[j];
+              centers[j][1] = sumG[j] / counts[j];
+              centers[j][2] = sumB[j] / counts[j];
+            }
+          }
+        }
+
+        centers.sort(
+          (a, b) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2] - (0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2]),
+        );
+
+        return centers.map((c) => [
+          clamp(Math.round(c[0] * 255), 0, 255),
+          clamp(Math.round(c[1] * 255), 0, 255),
+          clamp(Math.round(c[2] * 255), 0, 255),
+        ]);
       },
 
       nearestPaletteIndex: function (r, g, b) {
@@ -521,6 +622,8 @@ app.registerExtension({
         const width = target.width;
         const height = target.height;
         const mode = this.getModeValue();
+        const paletteMode = this.getPaletteModeValue();
+        const paletteColors = this.getPaletteColorsValue();
 
         const canvas = this.ensurePreviewCanvas(width, height);
         if (!canvas || !this.localPreviewCtx) {
@@ -541,6 +644,13 @@ app.registerExtension({
             rgb[outIndex + 1] = source[srcIndex + 1] / 255;
             rgb[outIndex + 2] = source[srcIndex + 2] / 255;
           }
+        }
+
+        if (paletteMode === "optimized_x_colors") {
+          const optimizedPalette = this.buildOptimizedPalette(rgb, width, height, paletteColors);
+          this.setActivePalette(optimizedPalette);
+        } else {
+          this.setActivePalette(this.vgaPalette);
         }
 
         const dithered =
@@ -572,8 +682,12 @@ app.registerExtension({
       updateBackend: function () {
         const width = this.getIntWidgetValue("width", 0);
         const height = this.getIntWidgetValue("height", 0);
+        const paletteMode = this.getPaletteModeValue();
+        const paletteColors = this.getPaletteColorsValue();
         this.setWidgetValue("width", width);
         this.setWidgetValue("height", height);
+        this.setWidgetValue("palette_mode", paletteMode);
+        this.setWidgetValue("palette_colors", paletteColors);
 
         this.renderLocalPreview();
         this.setDirtyCanvas(true, true);
@@ -738,6 +852,8 @@ app.registerExtension({
             this.setWidgetValue("width", width);
             this.setWidgetValue("height", height);
             this.setWidgetValue("dither_mode", "positional");
+            this.setWidgetValue("palette_mode", "vga_256");
+            this.setWidgetValue("palette_colors", 24);
             this.updateBackend();
             return true;
           }
@@ -793,9 +909,17 @@ api.addEventListener("game_dev.resize_dither.initialise", ({ detail }) => {
   if (typeof detail.dither_mode === "string" && DITHER_MODES.includes(detail.dither_mode)) {
     node.setWidgetValue("dither_mode", detail.dither_mode);
   }
+  if (typeof detail.palette_mode === "string" && PALETTE_MODES.includes(detail.palette_mode)) {
+    node.setWidgetValue("palette_mode", detail.palette_mode);
+  }
+  if (Number.isFinite(detail.palette_colors)) {
+    node.setWidgetValue(
+      "palette_colors",
+      clamp(toInt(detail.palette_colors, 24), MIN_PALETTE_COLORS, MAX_PALETTE_COLORS),
+    );
+  }
 
-  const incomingPalette =
-    normalizePalette(detail.vga_palette) || normalizePalette(detail.vgaPalette) || normalizePalette(detail.palette);
+  const incomingPalette = normalizePalette(detail.vga_palette);
   if (incomingPalette) {
     node.setPalette(incomingPalette);
   }

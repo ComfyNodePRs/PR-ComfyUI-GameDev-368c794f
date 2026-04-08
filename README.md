@@ -80,6 +80,8 @@ pip install .
   - `width` (`INT`)
   - `height` (`INT`)
   - `dither_mode` (`positional` or `floyd`)
+  - `palette_mode` (`vga_256` or `optimized_x_colors`)
+  - `palette_colors` (`INT`, used when `palette_mode=optimized_x_colors`)
   - `node_id` (hidden `UNIQUE_ID`, used for UI preview messaging)
 - **Output:**
   - `IMAGE` batch (resized + dithered RGB)
@@ -113,6 +115,8 @@ pip install .
 4. Use in-node buttons to:
 
 - switch dithering mode (`Positional` or `Floyd`)
+- choose palette mode (`vga_256` or `optimized_x_colors`)
+- set optimized palette size (`palette_colors`, usually 8-64)
 - apply output scale presets (`1x`, `2x`, `4x`)
 - nudge output size (`W-`, `W+`, `H-`, `H+`)
 - reset to source-size positional defaults (`Reset`)
