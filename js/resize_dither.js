@@ -18,7 +18,6 @@ const NODE_PANEL_HEIGHT = 130;
 const NODE_PADDING = 6;
 const PREVIEW_GAP = 6;
 const MAX_DIMENSION = 8192;
-const NODE_WIDGET_ROW_HEIGHT = 24;
 const NODE_MIN_TOP_RESERVED = 74;
 const PALETTE_GRID_GAP = 1;
 const PALETTE_GRID_TOP_INSET = 20;
@@ -254,17 +253,6 @@ app.registerExtension({
 
           widget._gdFrontendPreviewBound = true;
         }
-      },
-
-      hideControlWidgets: function () {
-        // Intentionally left visible: users can still tweak primitive inputs directly.
-      },
-
-      setPalette: function (palette) {
-        const valid = normalizePalette(palette) || [];
-
-        this.vgaPalette = valid.length > 0 ? valid : [...FALLBACK_PALETTE];
-        this.rebuildBinaryPaletteLut();
       },
 
       rebuildBinaryPaletteLut: function () {
@@ -870,7 +858,6 @@ app.registerExtension({
 
       configure: function (data) {
         this._configure(data);
-        this.hideControlWidgets();
         this.bindFrontendPreviewInputCallbacks();
 
         if (data.hasUserResizedNode) {
@@ -885,7 +872,6 @@ app.registerExtension({
       },
     });
 
-    node.hideControlWidgets();
     node.bindFrontendPreviewInputCallbacks();
     node.rebuildBinaryPaletteLut();
   },

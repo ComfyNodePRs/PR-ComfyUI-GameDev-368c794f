@@ -14,7 +14,7 @@ Currently includes depth-to-layers color mapping, nearest-neighbor resize + dith
 - Adds a node named **Resize + Dither** (`resize and dither` internally)
 - Resizes each image in a batch using nearest-neighbor sampling
 - Applies dithering using either positional (ordered Bayer) or Floyd-Steinberg
-- In-node before/after preview with interactive mode and size controls
+- In-node before/after preview with frontend-local updates from widget changes
 
 ## Requirements
 
@@ -49,11 +49,11 @@ pip install .
 - **Category:** `Game Development/Image Adjustments`
 - **Function:** `transform`
 - **Inputs:**
-  - `all_intervals_json` (required `STRING`, multiline JSON)
-  - `image` (optional `IMAGE`)
+  - `intervals` (required `STRING`, multiline JSON)
+  - `images` (optional `IMAGE`)
   - `node_id` (hidden `UNIQUE_ID`, used for UI preview messaging)
 - **Output:**
-  - `IMAGE` (`image`)
+  - `IMAGE` (`images`)
 
 ### Grid Slice Node
 
@@ -112,16 +112,9 @@ pip install .
 1. Add **Resize + Dither** to your workflow.
 2. Connect an image batch to `images`.
 3. Run once to load before/after previews into the node.
-4. Use in-node buttons to:
-
-- switch dithering mode (`Positional` or `Floyd`)
-- choose palette mode (`vga_256` or `optimized_x_colors`)
-- set optimized palette size (`palette_colors`, usually 8-64)
-- apply output scale presets (`1x`, `2x`, `4x`)
-- nudge output size (`W-`, `W+`, `H-`, `H+`)
-- reset to source-size positional defaults (`Reset`)
-
-1. Run again to bake the selected output into the graph.
+4. Adjust node widgets (`width`, `height`, `dither_mode`, `palette_mode`, `palette_colors`).
+5. Preview updates immediately in the frontend using local processing.
+6. Run again to bake the selected output into the graph.
 
 ## How It Works
 
@@ -133,10 +126,10 @@ pip install .
 
 ## Notes
 
-- Depth to Layers stores intervals in `all_intervals_json`.
+- Depth to Layers stores intervals in `intervals`.
 - Depth to Layers outputs an RGB colorized image based on interval mapping.
 - Grid Slice divides image dimensions using integer grid steps (`width // columns`, `height // rows`).
-- If no image is provided to Depth to Layers, the node returns the input unchanged.
+- If no image is provided to Depth to Layers, the node returns `None`.
 
 ## License
 

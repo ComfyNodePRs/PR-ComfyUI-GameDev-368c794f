@@ -16,7 +16,6 @@ class ResizeDither:
 
     VGA_COLORS = VGA_256_COLORS
     VGA_PALETTE_FLOAT_CPU = torch.tensor(VGA_COLORS, dtype=torch.float32).div(255.0)
-    VGA_PALETTE_NUMPY = np.array(VGA_COLORS, dtype=np.float32) / 255.0
 
     BAYER_8X8 = torch.tensor(
         [
@@ -301,7 +300,6 @@ or Floyd-Steinberg error diffusion.
         dither_mode,
         palette_mode,
         palette_colors,
-        palette,
     ):
         """Send first-run preview payload to frontend."""
         PromptServer.instance.send_sync(
@@ -315,15 +313,6 @@ or Floyd-Steinberg error diffusion.
                 "dither_mode": dither_mode,
                 "palette_mode": palette_mode,
                 "palette_colors": int(palette_colors),
-                "vga_palette": (
-                    palette.detach()
-                    .cpu()
-                    .clamp(0.0, 1.0)
-                    .mul(255.0)
-                    .round()
-                    .to(torch.int64)
-                    .tolist()
-                ),
             },
         )
 
@@ -367,7 +356,6 @@ or Floyd-Steinberg error diffusion.
                 dither_mode=dither_mode,
                 palette_mode=palette_mode,
                 palette_colors=palette_colors,
-                palette=palette,
             )
 
         return (output,)

@@ -195,8 +195,9 @@ handles to adjust them. Use shift + click to remove them.
             return (None,)
 
         parsed_intervals = self.parse_intervals(intervals)
+        gray_images = tensor_to_gray_uint8(images)
 
         if node_id:
-            self._send_initial_data(node_id, tensor_to_gray_uint8(images[0]))
+            self._send_initial_data(node_id, gray_images[0])
 
-        return (self.process_images(tensor_to_gray_uint8(images), parsed_intervals),)
+        return (self.process_images(gray_images, parsed_intervals),)
