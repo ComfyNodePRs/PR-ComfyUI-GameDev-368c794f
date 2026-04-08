@@ -35,6 +35,7 @@ const DITHER_MODES = ["positional", "floyd"];
 const PALETTE_MODES = ["vga_256", "optimized_x_colors"];
 const MIN_PALETTE_COLORS = 2;
 const MAX_PALETTE_COLORS = 256;
+const FRONTEND_PREVIEW_INPUT_WIDGETS = new Set(["width", "height", "dither_mode", "palette_mode", "palette_colors"]);
 
 const buildVga256Palette = () => {
   const palette = [];
@@ -146,6 +147,7 @@ app.registerExtension({
       paletteFloat: null,
       paletteInt: null,
       bootstrapRevision: 0,
+      _suspendFrontendInputRefresh: false,
 
       findWidget: function (name) {
         return this.widgets?.find((w) => w.name === name);
@@ -203,6 +205,54 @@ app.registerExtension({
         widget.value = value;
         if (typeof widget.callback === "function") {
           widget.callback(value, app.canvas, this);
+        }
+      },
+
+      isImageLoadedForFrontendPreview: function () {
+        return (
+          !!this.originalImage && !!this.sourcePixelData && this.sourcePixelWidth > 0 && this.sourcePixelHeight > 0
+        );
+      },
+
+      refreshFrontendPreviewFromInputChange: function (widgetName) {
+        if (!FRONTEND_PREVIEW_INPUT_WIDGETS.has(widgetName)) {
+          return;
+        }
+        if (!this.isImageLoadedForFrontendPreview()) {
+          return;
+        }
+
+        this.renderLocalPreview();
+        this.setDirtyCanvas(true, true);
+      },
+
+      bindFrontendPreviewInputCallbacks: function () {
+        if (!Array.isArray(this.widgets)) {
+          return;
+        }
+
+        for (const widget of this.widgets) {
+          if (!widget || !FRONTEND_PREVIEW_INPUT_WIDGETS.has(widget.name)) {
+            continue;
+          }
+          if (widget._gdFrontendPreviewBound) {
+            continue;
+          }
+
+          const originalCallback = widget.callback;
+          widget.callback = (value, canvasRef, nodeRef, ...rest) => {
+            if (typeof originalCallback === "function") {
+              originalCallback.call(widget, value, canvasRef, nodeRef, ...rest);
+            }
+
+            const targetNode = nodeRef && nodeRef.comfyClass === this.comfyClass ? nodeRef : this;
+            if (targetNode?._suspendFrontendInputRefresh) {
+              return;
+            }
+            targetNode?.refreshFrontendPreviewFromInputChange(widget.name);
+          };
+
+          widget._gdFrontendPreviewBound = true;
         }
       },
 
@@ -685,10 +735,16 @@ app.registerExtension({
         const height = this.getIntWidgetValue("height", 0);
         const paletteMode = this.getPaletteModeValue();
         const paletteColors = this.getPaletteColorsValue();
-        this.setWidgetValue("width", width);
-        this.setWidgetValue("height", height);
-        this.setWidgetValue("palette_mode", paletteMode);
-        this.setWidgetValue("palette_colors", paletteColors);
+
+        this._suspendFrontendInputRefresh = true;
+        try {
+          this.setWidgetValue("width", width);
+          this.setWidgetValue("height", height);
+          this.setWidgetValue("palette_mode", paletteMode);
+          this.setWidgetValue("palette_colors", paletteColors);
+        } finally {
+          this._suspendFrontendInputRefresh = false;
+        }
 
         this.renderLocalPreview();
         this.setDirtyCanvas(true, true);
@@ -796,6 +852,7 @@ app.registerExtension({
       configure: function (data) {
         this._configure(data);
         this.hideControlWidgets();
+        this.bindFrontendPreviewInputCallbacks();
 
         if (data.hasUserResizedNode) {
           this.hasUserResizedNode = data.hasUserResizedNode;
@@ -810,6 +867,7 @@ app.registerExtension({
     });
 
     node.hideControlWidgets();
+    node.bindFrontendPreviewInputCallbacks();
     node.rebuildBinaryPaletteLut();
   },
 });
