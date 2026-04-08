@@ -404,13 +404,32 @@ app.registerExtension({
             : 20;
 
         const inputRows = Array.isArray(this.inputs) ? this.inputs.length : 0;
-        const visibleWidgets = Array.isArray(this.widgets)
-          ? this.widgets.filter((w) => w && w.type !== "hidden").length
-          : 0;
+        const visibleWidgets = Array.isArray(this.widgets) ? this.widgets.filter((w) => w && w.type !== "hidden") : [];
 
-        const inputHeight = inputRows > 0 ? inputRows * slotHeight + NODE_PADDING : 0;
-        const widgetHeight = visibleWidgets * NODE_WIDGET_ROW_HEIGHT;
-        return Math.max(NODE_MIN_TOP_RESERVED, inputHeight + widgetHeight);
+        // Prefer measured widget positions because counting widgets can overestimate
+        // top space when the runtime injects auxiliary widgets.
+        let measuredWidgetBottom = 0;
+        for (const widget of visibleWidgets) {
+          if (!Number.isFinite(widget?.last_y)) {
+            continue;
+          }
+          const widgetBottom = widget.last_y + slotHeight;
+          measuredWidgetBottom = Math.max(measuredWidgetBottom, widgetBottom);
+        }
+
+        if (measuredWidgetBottom > 0) {
+          const measuredTopReserved = Math.max(0, measuredWidgetBottom - NODE_HEADER_HEIGHT);
+          return Math.max(NODE_MIN_TOP_RESERVED, measuredTopReserved);
+        }
+
+        const knownWidgetRows = Array.from(FRONTEND_PREVIEW_INPUT_WIDGETS).filter((name) => {
+          const widget = this.findWidget(name);
+          return !!widget && widget.type !== "hidden";
+        }).length;
+
+        const estimatedRows = inputRows + knownWidgetRows;
+        const estimatedTopReserved = estimatedRows * slotHeight + NODE_PADDING;
+        return Math.max(NODE_MIN_TOP_RESERVED, estimatedTopReserved);
       },
 
       getPreviewPanelArea: function () {
